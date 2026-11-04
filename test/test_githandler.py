@@ -2,6 +2,7 @@
 
 import asyncio
 import subprocess
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from bioconda_utils.githandler import (
     GitHandler,
     GitHandlerFailure,
     GitRange,
+    GitRev,
     RemoteRef,
     RevisionExpression,
     SymbolicRef,
@@ -372,8 +374,10 @@ class FakeRepoHandler(BiocondaRepoMixin):
     def __init__(self, changed_files):
         self._changed_files = [Path(p) for p in changed_files]
 
-    def list_changed_files(self, ref=None, other=None):
-        return iter(self._changed_files)
+    def list_changed_files(
+        self, ref: GitRev | None = None, other: GitRev | None = None
+    ) -> Generator[Path]:
+        yield from self._changed_files
 
 
 @pytest.fixture

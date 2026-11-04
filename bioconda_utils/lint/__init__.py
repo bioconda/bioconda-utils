@@ -674,8 +674,7 @@ class Linter:
                         raise
                     logger.exception("Unexpected exception in lint")
 
-                    recipe: RecipePath | _recipe.Recipe = recipe_name
-                    match recipe.build_system:
+                    match recipe_name.build_system:
                         case BuildSystem.CONDA:
                             recipe = _recipe.Recipe(
                                 recipe_name.path, self.recipe_folder
@@ -684,7 +683,7 @@ class Linter:
                         case BuildSystem.RATTLER:
                             msgs = [
                                 RattlerLintMessage(
-                                    recipe=recipe,
+                                    recipe=recipe_name,
                                     lint_or_hint="Unexpected exception in lint",
                                     severity=ERROR,
                                 )

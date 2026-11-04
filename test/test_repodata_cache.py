@@ -6,12 +6,19 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from bioconda_utils._types import Channel, Config
-from bioconda_utils.conda.repodata import RepoData
+from bioconda_utils._types import (
+    Channel,
+    Config,
+    PackageRecord,
+    PkgBuildRef,
+    RepositoryPackageRecord,
+)
+from bioconda_utils.conda.repodata import PackageQuery, RepoData
 from bioconda_utils.conda.shards import ShardClient
 from bioconda_utils.support.parallel import worker_pool
 
@@ -93,8 +100,8 @@ def test_explicit_http_channel_downloads_and_reuses_cache(repository, monkeypatc
         channel = Channel(f"http://127.0.0.1:{server.server_port}/mirror/bioconda/")
         monkeypatch.setattr(RepoData, "config", Config(channels=[Channel(channel)]))
         for _ in range(2):
-            assert RepoData().get_package_data(
-                "name", channels=channel, platform="noarch"
+            assert RepoData().get_package_names(
+                PackageQuery(channels=(channel,), subdirs=("noarch",))
             ) == ["example"]
         assert requests == ["/mirror/bioconda/noarch/repodata.json"]
         assert len(list(repository.get_cache_dir().glob("*.sqlite"))) == 1
@@ -113,19 +120,26 @@ def test_selective_loads_and_disk_reuse(repository, monkeypatch):
 
     monkeypatch.setattr(repository, "_download_repository", download)
     for _ in range(2):
-        assert repository.get_package_data(
-            "name", channels=Channel("bioconda"), platform="noarch"
+        assert repository.get_package_names(
+            PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
         ) == ["example"]
     assert loads == [("bioconda", "noarch")]
-    assert len(repository.get_package_data("name")) == 4
-    assert len(repository.get_package_data("name")) == 4
+    assert len(repository.get_package_names()) == 4
+    assert len(repository.get_package_names()) == 4
     assert len(loads) == 4
 
 
 @pytest.mark.parametrize(
-    "channels", [Channel("bioconda"), [Channel("bioconda")], (Channel("bioconda"),)]
+    "channels",
+    [
+        (Channel("bioconda"),),
+        (Channel("bioconda"), Channel("bioconda")),
+        (Channel("conda-forge"), Channel("bioconda")),
+    ],
 )
-def test_query_accepts_single_channel_and_iterables(repository, monkeypatch, channels):
+def test_query_preserves_channel_order_without_duplicate_loads(
+    repository, monkeypatch, channels
+):
     loads = []
 
     def download(channel, subdir):
@@ -134,10 +148,11 @@ def test_query_accepts_single_channel_and_iterables(repository, monkeypatch, cha
         return repodata()
 
     monkeypatch.setattr(repository, "_download_repository", download)
-    assert repository.get_package_data(
-        "name", channels=channels, platform="noarch"
-    ) == ["example"]
-    assert loads == [Channel("bioconda")]
+    expected_channels = list(dict.fromkeys(channels))
+    assert repository.get_package_names(
+        PackageQuery(channels=channels, subdirs=("noarch",))
+    ) == ["example"] * len(expected_channels)
+    assert loads == expected_channels
 
 
 def test_invalid_records_fail_the_repository_load(repository, monkeypatch):
@@ -165,8 +180,8 @@ def test_invalid_records_fail_the_repository_load(repository, monkeypatch):
     with pytest.raises(
         ValueError, match="Invalid package record 'bad.conda' in noarch repodata"
     ):
-        repository.get_package_data(
-            "name", channels=Channel("bioconda"), platform="noarch"
+        repository.get_package_names(
+            PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
         )
     assert not list(repository.get_cache_dir().glob("*.sqlite"))
 
@@ -181,8 +196,8 @@ def test_expired_or_future_entries_are_refreshed(repository, monkeypatch, age):
     monkeypatch.setattr(
         repository, "_download_repository", lambda *_args: repodata(name="fresh")
     )
-    assert repository.get_package_data(
-        "name", channels=Channel("bioconda"), platform="noarch"
+    assert repository.get_package_names(
+        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
     ) == ["fresh"]
 
 
@@ -199,8 +214,8 @@ def test_corrupt_disk_entry_is_replaced(repository, monkeypatch, caplog, content
         path.write_bytes(contents)
     monkeypatch.setattr(repository, "_download_repository", lambda *_args: repodata())
     with caplog.at_level(logging.WARNING):
-        assert repository.get_package_data(
-            "name", channels=Channel("bioconda"), platform="noarch"
+        assert repository.get_package_names(
+            PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
         ) == ["example"]
     assert "Ignoring unreadable repodata cache" in caplog.text
 
@@ -209,14 +224,16 @@ def test_configuration_changes_cannot_leak_other_channels(repository, monkeypatc
     monkeypatch.setattr(
         repository, "_download_repository", lambda c, s: repodata(name=c, subdir=s)
     )
-    assert repository.get_package_data("name", platform="noarch") == [
+    assert repository.get_package_names(PackageQuery(subdirs=("noarch",))) == [
         "bioconda",
         "conda-forge",
     ]
     monkeypatch.setattr(RepoData, "config", Config(channels=[Channel("bioconda")]))
-    assert repository.get_package_data("name", platform="noarch") == ["bioconda"]
-    assert not repository.get_package_data(
-        channels=Channel("conda-forge"), platform="noarch"
+    assert repository.get_package_names(PackageQuery(subdirs=("noarch",))) == [
+        "bioconda"
+    ]
+    assert not repository.has_package(
+        PackageQuery(channels=(Channel("conda-forge"),), subdirs=("noarch",))
     )
 
 
@@ -224,8 +241,8 @@ def test_cache_identity_includes_repository_url(repository, monkeypatch):
     monkeypatch.setattr(
         repository, "_download_repository", lambda *_args: repodata(name="first")
     )
-    assert repository.get_package_data(
-        "name", channels=Channel("bioconda"), platform="noarch"
+    assert repository.get_package_names(
+        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
     ) == ["first"]
     monkeypatch.setattr(
         repository,
@@ -235,8 +252,8 @@ def test_cache_identity_includes_repository_url(repository, monkeypatch):
     monkeypatch.setattr(
         repository, "_download_repository", lambda *_args: repodata(name="second")
     )
-    assert repository.get_package_data(
-        "name", channels=Channel("bioconda"), platform="noarch"
+    assert repository.get_package_names(
+        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
     ) == ["second"]
 
 
@@ -271,17 +288,17 @@ def test_local_channels_are_always_read_fresh(repository, monkeypatch, tmp_path)
         )
 
     write("first")
-    assert repository.get_package_data("name", platform="noarch") == ["first"]
+    assert repository.get_package_names(PackageQuery(subdirs=("noarch",))) == ["first"]
     write("second")
-    assert repository.get_package_data("name", platform="noarch") == ["second"]
+    assert repository.get_package_names(PackageQuery(subdirs=("noarch",))) == ["second"]
     assert not repository.get_cache_dir().exists()
 
 
 def query_repository(base_url):
     """Spawn-picklable worker using the real HTTP downloader and disk cache."""
     RepoData.REPODATA_URL = base_url + "/{channel}/{subdir}/repodata.json"
-    return RepoData().get_package_data(
-        "name", channels=Channel("bioconda"), platform="noarch"
+    return RepoData().get_package_names(
+        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
     )
 
 
@@ -353,13 +370,13 @@ def test_refresh_replaces_fresh_entry_once(repository, monkeypatch):
         return repodata(name=f"generation-{len(loads)}")
 
     monkeypatch.setattr(repository, "_download_repository", download)
-    assert repository.get_package_data(
-        "name", channels=Channel("bioconda"), platform="noarch"
+    assert repository.get_package_names(
+        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
     ) == ["generation-1"]
     RepoData.configure_cache(repository.get_cache_dir(), refresh=True)
     for _ in range(2):
-        assert repository.get_package_data(
-            "name", channels=Channel("bioconda"), platform="noarch"
+        assert repository.get_package_names(
+            PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
         ) == ["generation-2"]
     assert len(loads) == 2
 
@@ -455,65 +472,175 @@ def populated(repository, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "filters,expected",
+    "query,expected",
     [
-        ({"name": "example", "version": 1}, ["a_0"]),
-        ({"name": ["example", "other"], "build_number": [0]}, ["a_0", "b_0"]),
-        ({"name": [], "version": "1"}, []),
-        ({"name": "example", "version": [1, "2"]}, ["a_0", "a_1"]),
-        ({"build": ("b_0",)}, ["b_0"]),
-        ({"name": "example' OR 1=1 --"}, []),
+        (PackageQuery(names=("example",), versions=("1",)), ["a_0"]),
+        (PackageQuery(names=("example", "other"), build_numbers=(0,)), ["a_0", "b_0"]),
+        (PackageQuery(names=(), versions=("1",)), []),
+        (PackageQuery(names=("example",), versions=("1", "2")), ["a_0", "a_1"]),
+        (PackageQuery(builds=("b_0",)), ["b_0"]),
+        (PackageQuery(names=("example' OR 1=1 --",)), []),
     ],
 )
-def test_parameterized_queries(populated, filters, expected):
-    assert (
-        populated.get_package_data(
-            "build", channels=Channel("bioconda"), platform="noarch", **filters
-        )
-        == expected
-    )
-    assert populated.get_package_data(
-        channels=Channel("bioconda"), platform="noarch", **filters
-    ) == bool(expected)
+def test_parameterized_queries(populated, query, expected):
+    query = replace(query, channels=(Channel("bioconda"),), subdirs=("noarch",))
+    assert populated.get_build_strings(query) == expected
+    assert populated.has_package(query) == bool(expected)
 
 
-def test_rows_preserve_dependencies_duplicates_and_named_fields(populated):
-    rows = list(
-        populated.get_package_data(
-            ["channel", "platform", "subdir", "name", "version", "depends"],
-            name="example",
-            version=1,
-        )
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("names", "example"),
+        ("names", ["example"]),
+        ("versions", (1.1,)),
+        ("versions", ("1.1", 1)),
+        ("versions", "1.1"),
+        ("channels", ("bioconda",)),
+        ("subdirs", ("linux-64",)),
+        ("subdirs", ("unknown",)),
+    ],
+)
+def test_query_rejects_unnormalized_filters(field, value):
+    with pytest.raises(TypeError, match=field):
+        PackageQuery(**{field: value})
+
+
+def test_native_query_rejects_conflicting_explicit_subdirs():
+    with pytest.raises(ValueError, match="native and explicit subdirs"):
+        PackageQuery(native=True, subdirs=("noarch",))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        PackageQuery(names=()),
+        PackageQuery(versions=()),
+        PackageQuery(builds=()),
+        PackageQuery(build_numbers=()),
+        PackageQuery(channels=()),
+        PackageQuery(subdirs=()),
+    ],
+)
+def test_empty_filter_matches_nothing_without_opening_repositories(
+    repository, monkeypatch, query
+):
+    def unexpected_repository(*_args):
+        pytest.fail("An empty filter must not load repository data")
+
+    monkeypatch.setattr(repository, "_open_query_repository", unexpected_repository)
+    assert repository.get_packages(query) == []
+    assert repository.has_package(query) is False
+
+
+def test_versions_preserve_exact_spelling_and_use_conda_order(repository, monkeypatch):
+    records = {
+        f"example-{version}.conda": {
+            "name": "example",
+            "version": version,
+            "build": "0",
+            "build_number": 0,
+            "depends": [],
+        }
+        for version in ("1.10", "1.1", "1.1.0", "1.2")
+    }
+    monkeypatch.setattr(
+        repository,
+        "_download_repository",
+        lambda c, s: repodata(subdir=s, records=records),
     )
+    query = PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
+    for version in ("1.1", "1.1.0", "1.10"):
+        assert repository.get_package_versions(replace(query, versions=(version,))) == [
+            version
+        ]
+    assert list(repository.get_versions("example")) == ["1.1", "1.1.0", "1.2", "1.10"]
+
+
+def test_rows_preserve_dependencies_duplicates_and_row_order(populated):
+    rows = populated.get_packages(PackageQuery(names=("example",), versions=("1",)))
     assert len(rows) == 4
-    assert {(row.channel, row.platform) for row in rows} == {
+    assert {(row.channel, row.subdir) for row in rows} == {
         ("bioconda", "linux-64"),
         ("bioconda", "noarch"),
         ("conda-forge", "linux-64"),
         ("conda-forge", "noarch"),
     }
     assert all(
-        row.depends == ["python >=3.10", "zlib"]
+        isinstance(row, RepositoryPackageRecord)
+        and isinstance(row, PackageRecord)
+        and row.depends == ("python >=3.10", "zlib")
         and row.version == "1"
-        and row.subdir == row.platform
+        and row.name == "example"
+        and row.build == "a_0"
+        and row.build_number == 0
         for row in rows
     )
-    assert populated.get_package_data(
-        "depends", name="other", platform="noarch", channels=Channel("bioconda")
-    ) == [None]
+    assert [
+        package.depends
+        for package in populated.get_packages(
+            PackageQuery(
+                names=("other",), subdirs=("noarch",), channels=(Channel("bioconda"),)
+            )
+        )
+    ] == [None]
     assert populated.get_versions("example") == {
         "1": ["linux-64", "noarch"],
         "2": ["linux-64", "noarch"],
     }
 
 
+def test_scalar_queries_and_build_references_preserve_types_and_duplicates(populated):
+    query = PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
+    assert populated.get_build_numbers(query) == [0, 1, 0]
+    assert populated.get_package_versions(query) == ["1", "2", "2"]
+    assert populated.get_build_strings(query) == ["a_0", "a_1", "b_0"]
+    assert populated.get_package_refs(query) == [
+        PkgBuildRef("example", "1", "a_0"),
+        PkgBuildRef("example", "2", "a_1"),
+        PkgBuildRef("other", "2", "b_0"),
+    ]
+    assert all(
+        isinstance(channel, Channel)
+        for channel in populated.get_package_channels(query)
+    )
+
+
+def test_existence_query_stops_at_first_match_and_closes_repository(
+    populated, monkeypatch
+):
+    from contextlib import contextmanager
+
+    opened = []
+    closed = []
+    queries = []
+    original = populated._open_query_repository
+
+    @contextmanager
+    def open_repository(channel, subdir, names):
+        opened.append((channel, subdir))
+        try:
+            with original(channel, subdir, names) as connection:
+                connection.set_trace_callback(queries.append)
+                yield connection
+        finally:
+            closed.append((channel, subdir))
+
+    monkeypatch.setattr(populated, "_open_query_repository", open_repository)
+    assert populated.has_package(PackageQuery(names=("example",))) is True
+    assert opened == closed == [(Channel("bioconda"), "linux-64")]
+    assert any(
+        query.startswith("SELECT 1 FROM packages") and query.endswith(" LIMIT 1")
+        for query in queries
+    )
+    assert not any("SELECT depends" in query for query in queries)
+
+
 def test_native_query_only_loads_native_and_noarch(populated, monkeypatch):
     monkeypatch.setattr(populated, "native_subdir", lambda: "linux-64")
-    assert len(populated.get_package_data("name", native=True)) == 12
-    assert populated.get_package_data("name", platform=[]) == []
-    assert populated.get_package_data("name", channels=[]) == []
-    with pytest.raises(KeyError):
-        populated.get_package_data("name; DROP TABLE packages")
+    assert len(populated.get_package_names(PackageQuery(native=True))) == 12
+    assert populated.get_package_names(PackageQuery(subdirs=())) == []
+    assert populated.get_package_names(PackageQuery(channels=())) == []
 
 
 def test_conda_packages_override_same_filename(populated, monkeypatch):
@@ -530,8 +657,8 @@ def test_conda_packages_override_same_filename(populated, monkeypatch):
     monkeypatch.setattr(
         populated, "_download_repository", lambda *_args: json.dumps(raw).encode()
     )
-    assert populated.get_package_data(
-        "name", channels=Channel("bioconda"), platform="noarch"
+    assert populated.get_package_names(
+        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
     ) == ["replacement"]
 
 
@@ -544,8 +671,8 @@ def test_next_refresh_cleans_only_abandoned_builder_files(repository, monkeypatc
     for path in [abandoned, journal, unrelated]:
         path.write_bytes(b"partial")
     monkeypatch.setattr(repository, "_download_repository", lambda *_args: repodata())
-    assert repository.get_package_data(
-        "name", channels=Channel("bioconda"), platform="noarch"
+    assert repository.get_package_names(
+        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
     ) == ["example"]
     assert not abandoned.exists()
     assert not journal.exists()

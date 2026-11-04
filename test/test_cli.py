@@ -16,7 +16,7 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from bioconda_utils import cli
-from bioconda_utils._types import CONDA, Config, RecipePath
+from bioconda_utils._types import CONDA, Config, PkgBuildRef, RecipePath
 from bioconda_utils.containers.artifacts import UploadResult
 from bioconda_utils.containers.pkg_test import CREATE_ENV_IMAGE
 from bioconda_utils.githandler import GitRange
@@ -100,7 +100,8 @@ def test_diagnostics(monkeypatch, tmp_path):
         (),
         {
             "subdir": "linux-64",
-            "croot": tmp_path / "conda-bld",
+            # conda-build sets croot to a string, so the double does too.
+            "croot": str(tmp_path / "conda-bld"),
             "exclusive_config_files": [first, second],
         },
     )()
@@ -724,8 +725,8 @@ def test_duplicates_with_remove_does_not_print_table(monkeypatch, tmp_path):
     config = tmp_path / "config.yml"
     config.write_text("channels:\n  - bioconda\n  - conda-forge\n")
     monkeypatch.setattr(
-        "bioconda_utils.conda.repodata.RepoData.get_package_data",
-        lambda _self, _fields, _chan: [("pkg", "1.0", "0")],
+        "bioconda_utils.conda.repodata.RepoData.get_package_refs",
+        lambda _self, _query: [PkgBuildRef("pkg", "1.0", "0")],
     )
     monkeypatch.setattr(
         "bioconda_utils.support.subproc.run",
@@ -750,8 +751,8 @@ def test_duplicates_url_without_strict_flags_prints_name_url(monkeypatch, tmp_pa
     config = tmp_path / "config.yml"
     config.write_text("channels:\n  - bioconda\n  - conda-forge\n")
     monkeypatch.setattr(
-        "bioconda_utils.conda.repodata.RepoData.get_package_data",
-        lambda _self, _fields, _chan: [("pkg",)],
+        "bioconda_utils.conda.repodata.RepoData.get_package_names",
+        lambda _self, _query: ["pkg"],
     )
     result = runner.invoke(
         cli.app,
@@ -767,8 +768,8 @@ def test_duplicates_url_with_strict_version_prints_version_url(monkeypatch, tmp_
     config = tmp_path / "config.yml"
     config.write_text("channels:\n  - bioconda\n  - conda-forge\n")
     monkeypatch.setattr(
-        "bioconda_utils.conda.repodata.RepoData.get_package_data",
-        lambda _self, _fields, _chan: [("pkg", "1.0")],
+        "bioconda_utils.conda.repodata.RepoData.get_package_refs",
+        lambda _self, _query: [PkgBuildRef("pkg", "1.0", "0")],
     )
     result = runner.invoke(
         cli.app,
