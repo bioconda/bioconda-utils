@@ -17,15 +17,16 @@ import platform
 import sqlite3
 import sys
 import tempfile
-from collections import namedtuple
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Generator, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
-from typing import ClassVar, cast
+from typing import Any, ClassVar, Literal
 
 import requests
+from conda.models.version import VersionOrder
 
 from .._types import (
     ALL_PACKAGE_SUBDIRS,
@@ -33,6 +34,8 @@ from .._types import (
     Config,
     PackageRecord,
     PackageSubdir,
+    PkgBuildRef,
+    RepositoryPackageRecord,
     Subdir,
     container_platform_to_package_subdir,
     native_container_platform,
@@ -43,6 +46,58 @@ from .fetch import FetchRequest, fetch
 from .shards import ShardClient
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PackageQuery:
+    """Exact-match filters: None is unrestricted, an empty tuple matches nothing.
+
+    Versions retain their original spelling. VersionOrder is for semantic
+    comparison, not equality against a repository's stored version strings.
+    """
+
+    channels: tuple[Channel, ...] | None = None
+    names: tuple[str, ...] | None = None
+    versions: tuple[str, ...] | None = None
+    build_numbers: tuple[int, ...] | None = None
+    subdirs: tuple[Subdir, ...] | None = None
+    builds: tuple[str, ...] | None = None
+    native: bool = False
+
+    def __post_init__(self) -> None:
+        for field, values, element_type in (
+            ("channels", self.channels, Channel),
+            ("names", self.names, str),
+            ("versions", self.versions, str),
+            ("build_numbers", self.build_numbers, int),
+            ("builds", self.builds, str),
+        ):
+            if values is not None and (
+                not isinstance(values, tuple)
+                or not all(isinstance(value, element_type) for value in values)
+            ):
+                raise TypeError(
+                    f"{field} must be a tuple of {element_type.__name__} values or None"
+                )
+        if self.subdirs is not None and (
+            not isinstance(self.subdirs, tuple)
+            or not all(
+                isinstance(subdir, PackageSubdir) or subdir == "noarch"
+                for subdir in self.subdirs
+            )
+        ):
+            raise TypeError(
+                "subdirs must be a tuple of PackageSubdir values or 'noarch', or None"
+            )
+        if self.native and self.subdirs is not None:
+            raise ValueError("native and explicit subdirs cannot be combined")
+
+
+_ALL_PACKAGES = PackageQuery()
+
+type _PackageColumn = Literal[
+    "name", "version", "build", "build_number", "depends", "channel", "subdir"
+]
 
 
 class RepoData:
@@ -67,7 +122,7 @@ class RepoData:
 
     name: Package name (lowercase, alphanumeric + dash)
 
-    version: Version (no dash, PEP440)
+    version: Original conda version string, preserved for exact matching
 
     build_number: Non negative integer indicating packaging revisions
 
@@ -80,9 +135,8 @@ class RepoData:
     arch: Architecture key (x86_64). Not used by conda and not loaded
       here.
 
-    platform: Platform of package (osx, linux, noarch). Optional
-      upstream, not used by conda. We generate this from the subdir
-      information to have it available.
+    subdir: Target subdirectory, such as linux-64 or noarch, obtained
+      from the repository metadata.
 
     Repodata versions:
 
@@ -102,11 +156,7 @@ class RepoData:
     REPODATA_URL = "https://conda.anaconda.org/{channel}/{subdir}/repodata.json"
     REPODATA_DEFAULTS_URL = "https://repo.anaconda.com/pkgs/main/{subdir}/repodata.json"
 
-    _load_columns: ClassVar = ["build", "build_number", "name", "version", "depends"]
-
-    #: Columns available to package queries
-    columns = _load_columns + ["channel", "subdir", "platform"]
-    #: Conda repodata subdirs loaded by default; ``platform`` returns subdir strings.
+    #: Conda repodata subdirs loaded by default.
     platforms: ClassVar[list[Subdir]] = [*ALL_PACKAGE_SUBDIRS, "noarch"]
     # config object
     config: ClassVar[Config | None] = None
@@ -347,94 +397,144 @@ class RepoData:
             return container_platform_to_package_subdir(native_container_platform())
         if sys.platform.startswith("darwin"):
             arch = platform.machine().lower()
-            return "osx-arm64" if arch == "arm64" else "osx-64"
+            return PackageSubdir.OSX_ARM64 if arch == "arm64" else PackageSubdir.OSX_64
         raise ValueError("Running on unsupported platform")
 
-    def get_versions(self, name):
-        """Get versions available for package
+    def get_versions(self, name: str) -> dict[str, list[Subdir]]:
+        """Group available versions by the subdirs publishing them."""
+        versions: dict[str, set[Subdir]] = {}
+        for package in self.get_packages(PackageQuery(names=(name,))):
+            versions.setdefault(package.version, set()).add(package.subdir)
+        return {
+            version: sorted(versions[version])
+            for version in sorted(versions, key=VersionOrder)
+        }
 
-        Args:
-          name: package name
+    def get_packages(
+        self, query: PackageQuery = _ALL_PACKAGES
+    ) -> list[RepositoryPackageRecord]:
+        """Return complete records in channel, subdir, and repository row order.
 
-        Returns:
-          Dictionary mapping version numbers to list of subdirs
-          e.g. {'0.1': ['linux-64'], '0.2': ['linux-64', 'osx-64'], '0.3': ['noarch']}
+        Records retain duplicate builds and use immutable dependency tuples,
+        matching the normalized records written to the cache.
         """
-        versions: dict[str, set[str]] = {}
-        for version, subdir in self.get_package_data(
-            ["version", "platform"], name=name
+        records = []
+        for name, version, build, build_number, depends, channel, subdir in self._query(
+            (
+                "name",
+                "version",
+                "build",
+                "build_number",
+                "depends",
+                "channel",
+                "subdir",
+            ),
+            query,
         ):
-            versions.setdefault(version, set()).add(subdir)
-        return {version: sorted(versions[version]) for version in sorted(versions)}
+            dependencies = json.loads(depends)
+            records.append(
+                RepositoryPackageRecord(
+                    name=name,
+                    version=version,
+                    build=build,
+                    build_number=build_number,
+                    depends=None if dependencies is None else tuple(dependencies),
+                    channel=Channel(channel),
+                    subdir="noarch" if subdir == "noarch" else PackageSubdir(subdir),
+                )
+            )
+        return records
 
-    def get_package_data(
+    def get_package_refs(
+        self, query: PackageQuery = _ALL_PACKAGES
+    ) -> list[PkgBuildRef]:
+        """Return build references without loading dependencies or repository metadata."""
+        return [
+            PkgBuildRef(*row)
+            for row in self._query(("name", "version", "build"), query)
+        ]
+
+    def has_package(self, query: PackageQuery = _ALL_PACKAGES) -> bool:
+        """Check for a matching package without loading package records."""
+        rows = self._query((), query, first=True)
+        try:
+            return next(rows, None) is not None
+        finally:
+            rows.close()
+
+    def get_package_names(self, query: PackageQuery = _ALL_PACKAGES) -> list[str]:
+        return [row[0] for row in self._query(("name",), query)]
+
+    def get_package_versions(self, query: PackageQuery = _ALL_PACKAGES) -> list[str]:
+        return [row[0] for row in self._query(("version",), query)]
+
+    def get_build_numbers(self, query: PackageQuery = _ALL_PACKAGES) -> list[int]:
+        return [row[0] for row in self._query(("build_number",), query)]
+
+    def get_build_strings(self, query: PackageQuery = _ALL_PACKAGES) -> list[str]:
+        return [row[0] for row in self._query(("build",), query)]
+
+    def get_package_channels(
+        self, query: PackageQuery = _ALL_PACKAGES
+    ) -> list[Channel]:
+        return [Channel(row[0]) for row in self._query(("channel",), query)]
+
+    def _query(
         self,
-        key=None,
-        channels: Channel | Iterable[Channel] | None = None,
-        name=None,
-        version=None,
-        build_number=None,
-        platform=None,
-        build=None,
-        native=False,
-    ):
-        """Get **key** for each package in **channels**
-
-        If **key** is not give, returns bool whether there are matches.
-        If **key** is a string, returns list of strings.
-        If **key** is a list of string, returns tuple iterator.
-        """
-        if native:
-            platform = ["noarch", self.native_subdir()]
-
-        if version is not None:
-            version = (
-                [str(value) for value in version]
-                if isinstance(version, (list, tuple))
-                else str(version)
+        columns: tuple[_PackageColumn, ...],
+        query: PackageQuery,
+        *,
+        first: bool = False,
+    ) -> Generator[tuple[Any, ...]]:
+        """Select cache columns internally; callers expose fixed, typed results."""
+        if any(
+            values == ()
+            for values in (
+                query.channels,
+                query.names,
+                query.versions,
+                query.build_numbers,
+                query.subdirs,
+                query.builds,
+            )
+        ):
+            return
+        requested_channels = self.channels if query.channels is None else query.channels
+        if query.native:
+            requested_subdirs = ("noarch", self.native_subdir())
+        else:
+            requested_subdirs = (
+                self.platforms if query.subdirs is None else query.subdirs
             )
 
-        if channels is None:
-            requested_channels = self.channels
-        elif isinstance(channels, Channel):
-            requested_channels = [channels]
-        else:
-            requested_channels = list(channels)
-
-        if isinstance(platform, str):
-            requested_subdirs = [cast(Subdir, platform)]
-        elif platform is None:
-            requested_subdirs = self.platforms
-        else:
-            requested_subdirs = [cast(Subdir, subdir) for subdir in platform]
-
-        keys = [] if key is None else [key] if isinstance(key, str) else list(key)
-        if not keys and key is not None:
-            return iter(())
-        for column in keys:
-            if column not in self.columns:
-                raise KeyError(column)
+        # Column names are internal constants, but validate before interpolating SQL.
+        if any(
+            column
+            not in {
+                "name",
+                "version",
+                "build",
+                "build_number",
+                "depends",
+                "channel",
+                "subdir",
+            }
+            for column in columns
+        ):
+            raise ValueError("Invalid package query column")
         clauses, parameters = [], []
         for column, value in (
-            ("name", name),
-            ("version", version),
-            ("build_number", build_number),
-            ("build", build),
+            ("name", query.names),
+            ("version", query.versions),
+            ("build_number", query.build_numbers),
+            ("build", query.builds),
         ):
             if value is None:
                 continue
-            if isinstance(value, (list, tuple)):
-                clauses.append(f"{column} IN ({','.join('?' for _ in value)})")
-                parameters.extend(value)
-            else:
-                clauses.append(f"{column} = ?")
-                parameters.append(value)
+            clauses.append(f"{column} IN ({','.join('?' for _ in value)})")
+            parameters.extend(value)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        package_names = None
-        if name is not None:
-            package_names = list(name) if isinstance(name, (list, tuple)) else [name]
-        Package = namedtuple("Package", keys, rename=True)
-        rows = []
+        package_names = None if query.names is None else list(query.names)
         for channel, subdir in self._repositories(
             requested_channels, requested_subdirs
         ):
@@ -443,40 +543,29 @@ class RepoData:
                 subdir,
                 package_names,
             ) as connection:
-                constants = {"channel": channel, "platform": subdir}
-                if "subdir" in keys:
+                constants = {"channel": channel, "subdir": subdir}
+                if "subdir" in columns:
                     constants["subdir"] = connection.execute(
                         "SELECT subdir FROM metadata"
                     ).fetchone()[0]
                 projection = (
-                    ", ".join("?" if column in constants else column for column in keys)
-                    if keys
+                    ", ".join(
+                        "?" if column in constants else column for column in columns
+                    )
+                    if columns
                     else "1"
                 )
                 values = [
-                    constants[column] for column in keys if column in constants
+                    constants[column] for column in columns if column in constants
                 ] + parameters
-                query = "SELECT " + projection + " FROM packages" + where
-                if key is None:
-                    if (
-                        connection.execute(query + " LIMIT 1", values).fetchone()
-                        is not None
-                    ):
-                        return True
+                sql = "SELECT " + projection + " FROM packages" + where
+                if first:
+                    row = connection.execute(sql + " LIMIT 1", values).fetchone()
+                    if row is not None:
+                        yield row
+                        return
                 else:
-                    for row in connection.execute(query + " ORDER BY rowid", values):
-                        decoded = [
-                            json.loads(value) if column == "depends" else value
-                            for column, value in zip(keys, row)
-                        ]
-                        rows.append(
-                            decoded[0] if isinstance(key, str) else Package(*decoded)
-                        )
-        if key is None:
-            return False
-        if isinstance(key, str):
-            return rows
-        return iter(rows)
+                    yield from connection.execute(sql + " ORDER BY rowid", values)
 
 
 @memoize(expire=604800)

@@ -221,7 +221,7 @@ class ShardClient:
                 [FetchRequest(index_url, f"{channel}/{subdir} shards index")],
                 allow_404=True,
             )
-        except (aiohttp.ClientError, OSError, TimeoutError, RuntimeError) as exc:
+        except (aiohttp.ClientError, OSError, RuntimeError) as exc:
             cls._shards_unavailable[index_url] = datetime.datetime.now(datetime.UTC)
             raise ShardError(
                 f"Failed to download shard index at {index_url}: {exc}"
@@ -284,7 +284,7 @@ class ShardClient:
                 allow_404=True,
                 return_exceptions=True,
             )
-        except (aiohttp.ClientError, OSError, TimeoutError, RuntimeError) as exc:
+        except (aiohttp.ClientError, OSError, RuntimeError) as exc:
             cls._package_shards_unavailable.update(
                 dict.fromkeys(missing, datetime.datetime.now(datetime.UTC))
             )

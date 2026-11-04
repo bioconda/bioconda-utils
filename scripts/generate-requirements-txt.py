@@ -75,7 +75,6 @@ def format_dep(pkg, ver):
     if not isinstance(ver, str):
         raise TypeError(f"Unsupported dependency specification for {pkg!r}: {ver!r}")
 
-    ver = str(ver)
     if ver == "*":
         return pkg
     sep = "" if ver.startswith(SPEC_OPERATORS) else "="

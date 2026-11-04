@@ -54,7 +54,7 @@ def build(
         values are lists and contain paths to all defined versions.
     """
     logger.info("Generating DAG")
-    recipes: list[RecipePath] = list(recipes)
+    recipes = list(recipes)
     # TODO (rb): is it possible to load global variants here and pass them on?
     # it seems that it doesn't work because support.parallel.parallel_iter wants to pickle them
     # which fails

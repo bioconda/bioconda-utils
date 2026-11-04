@@ -8,7 +8,6 @@ import subprocess as sp
 import sys
 import tempfile
 import uuid
-from collections import namedtuple
 from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
@@ -29,10 +28,12 @@ from bioconda_utils._types import (
     ContainerPlatform,
     PackageSubdir,
     RecipePath,
+    RepositoryPackageRecord,
+    Subdir,
 )
 from bioconda_utils.conda import conda_build_bridge
 from bioconda_utils.conda import recipes as conda_recipes
-from bioconda_utils.conda.repodata import RepoData
+from bioconda_utils.conda.repodata import PackageQuery, RepoData
 from bioconda_utils.config import load_config, normalize_config, validate_config
 from bioconda_utils.containers import docker_utils, pkg_test, upload
 from bioconda_utils.skiplist import Skiplist
@@ -1349,6 +1350,26 @@ def test_load_platform_metas_preserves_complete_target_platform(
     assert Path(api.get_output_file_paths(meta)[0]).parent.name == expected_subdir
 
 
+def _repository_package(
+    channel: str,
+    subdir: Subdir,
+    build: str,
+    *,
+    name: str = "samtools",
+    version: str = "1.24",
+    build_number: int = 1,
+) -> RepositoryPackageRecord:
+    return RepositoryPackageRecord(
+        name=name,
+        version=version,
+        build=build,
+        build_number=build_number,
+        depends=(),
+        channel=Channel(channel),
+        subdir=subdir,
+    )
+
+
 def test_filter_existing_packages_queries_rendered_target_subdir(monkeypatch):
     monkeypatch.setattr(RepoData, "config", Config(channels=[Channel("bioconda")]))
     meta = Mock()
@@ -1361,12 +1382,12 @@ def test_filter_existing_packages_queries_rendered_target_subdir(monkeypatch):
     meta.config.host_subdir = PackageSubdir.LINUX_AARCH64
     queried_platforms = []
 
-    def get_package_data(_self, _keys, **kwargs):
-        queried_platforms.append(kwargs["platform"])
+    def get_packages(_self, query: PackageQuery):
+        queried_platforms.append(query.subdirs)
         return []
 
     monkeypatch.setattr(RepoData, "config", Config(channels=[Channel("bioconda")]))
-    monkeypatch.setattr(RepoData, "get_package_data", get_package_data)
+    monkeypatch.setattr(RepoData, "get_packages", get_packages)
 
     assert conda_recipes._filter_existing_packages([meta], [Channel("bioconda")]) == (
         [meta],
@@ -1374,7 +1395,7 @@ def test_filter_existing_packages_queries_rendered_target_subdir(monkeypatch):
         set(),
         {},
     )
-    assert queried_platforms == [[PackageSubdir.LINUX_AARCH64, "noarch"]]
+    assert queried_platforms == [(PackageSubdir.LINUX_AARCH64, "noarch")]
 
 
 @pytest.mark.parametrize(
@@ -1384,7 +1405,6 @@ def test_filter_existing_packages_queries_rendered_target_subdir(monkeypatch):
 def test_divergent_build_error_shows_published_and_local_builds(
     monkeypatch, local_builds
 ):
-    ExistingBuild = namedtuple("ExistingBuild", ["channel", "subdir", "build"])
     metas = []
     for build_id in local_builds:
         meta = Mock()
@@ -1400,9 +1420,15 @@ def test_divergent_build_error_shows_published_and_local_builds(
     monkeypatch.setattr(conda_recipes, "_load_platform_metas", render)
     monkeypatch.setattr(
         RepoData,
-        "get_package_data",
+        "get_packages",
         lambda *_args, **_kwargs: [
-            ExistingBuild("bioconda", PackageSubdir.LINUX_64, "h60f3df9_12")
+            _repository_package(
+                "bioconda",
+                PackageSubdir.LINUX_64,
+                "h60f3df9_12",
+                version="1.3.1",
+                build_number=12,
+            )
         ],
     )
 
@@ -1419,8 +1445,6 @@ def test_divergent_build_error_shows_published_and_local_builds(
 
 
 def test_get_package_paths_force_builds_existing_and_logs_force(caplog, monkeypatch):
-    # get_package_data yields namedtuple rows for ["channel", "subdir", "build"]
-    ExistingBuild = namedtuple("ExistingBuild", ["channel", "subdir", "build"])
     meta = Mock()
     meta.name.return_value = "samtools"
     meta.version.return_value = "1.24"
@@ -1431,7 +1455,7 @@ def test_get_package_paths_force_builds_existing_and_logs_force(caplog, monkeypa
     meta.noarch_python = False
     meta.config.host_subdir = PackageSubdir.LINUX_64
     existing_builds = [
-        ExistingBuild(
+        _repository_package(
             channel="bioconda", subdir=PackageSubdir.LINUX_64, build="h391949c_1"
         )
     ]
@@ -1444,13 +1468,8 @@ def test_get_package_paths_force_builds_existing_and_logs_force(caplog, monkeypa
     )
     monkeypatch.setattr(
         RepoData,
-        "get_package_data",
-        lambda _self, keys, **_k: (
-            []
-            if keys == ["channel", "build", "subdir"]
-            # check_recipe_skippable: no matching version + build number yet
-            else existing_builds  # _filter_existing_packages
-        ),
+        "get_packages",
+        lambda _self, _query: existing_builds,
     )
     monkeypatch.setattr(
         conda_recipes.api,
@@ -1484,8 +1503,6 @@ def test_get_package_paths_reports_channels_per_multi_output(caplog, monkeypatch
     lookup keyed on ``(subdir, build)`` alone collapses them into one entry
     and every output reports the union of the channels holding its siblings.
     """
-    # get_package_data yields namedtuple rows for ["channel", "subdir", "build"]
-    ExistingBuild = namedtuple("ExistingBuild", ["channel", "subdir", "build"])
 
     def make_output(name):
         meta = Mock()
@@ -1502,8 +1519,26 @@ def test_get_package_paths_reports_channels_per_multi_output(caplog, monkeypatch
     outputs = [make_output("r-seurat"), make_output("r-seuratdata")]
     # Each output exists in exactly one channel, and not in the same one.
     rows_by_name = {
-        "r-seurat": [ExistingBuild("bioconda", "noarch", "py311_0")],
-        "r-seuratdata": [ExistingBuild("conda-forge", "noarch", "py311_0")],
+        "r-seurat": [
+            _repository_package(
+                "bioconda",
+                "noarch",
+                "py311_0",
+                name="r-seurat",
+                version="5.0.0",
+                build_number=0,
+            )
+        ],
+        "r-seuratdata": [
+            _repository_package(
+                "conda-forge",
+                "noarch",
+                "py311_0",
+                name="r-seuratdata",
+                version="5.0.0",
+                build_number=0,
+            )
+        ],
     }
 
     monkeypatch.setattr(
@@ -1517,13 +1552,11 @@ def test_get_package_paths_reports_channels_per_multi_output(caplog, monkeypatch
         lambda *_a, **_k: ("noarch", outputs),
     )
 
-    def get_package_data(_self, keys, name: str = "", **_kwargs):
-        if keys == ["channel", "build", "subdir"]:
-            # check_recipe_skippable: no matching version + build number yet
-            return []
-        return rows_by_name[name]  # _filter_existing_packages
+    def get_packages(_self, query: PackageQuery):
+        assert query.names is not None
+        return rows_by_name[query.names[0]]
 
-    monkeypatch.setattr(RepoData, "get_package_data", get_package_data)
+    monkeypatch.setattr(RepoData, "get_packages", get_packages)
     monkeypatch.setattr(
         conda_recipes.api,
         "get_output_file_paths",
@@ -1569,12 +1602,12 @@ def test_check_recipe_skippable_queries_requested_target(monkeypatch, config_fix
         loaded_targets.append((finalize, target_platform))
         return PackageSubdir.LINUX_AARCH64, [meta]
 
-    def get_package_data(_self, _key, **kwargs):
-        queried_platforms.append(kwargs["platform"])
+    def get_packages(_self, query: PackageQuery):
+        queried_platforms.append(query.subdirs)
         return []
 
     monkeypatch.setattr(conda_recipes, "_load_platform_metas", load_platform_metas)
-    monkeypatch.setattr(RepoData, "get_package_data", get_package_data)
+    monkeypatch.setattr(RepoData, "get_packages", get_packages)
 
     assert not conda_recipes.check_recipe_skippable(
         Path("samtools"),
@@ -1582,7 +1615,7 @@ def test_check_recipe_skippable_queries_requested_target(monkeypatch, config_fix
         target_platform=ContainerPlatform.LINUX_ARM64,
     )
     assert loaded_targets == [(False, ContainerPlatform.LINUX_ARM64)]
-    assert queried_platforms == [[PackageSubdir.LINUX_AARCH64, "noarch"]]
+    assert queried_platforms == [(PackageSubdir.LINUX_AARCH64, "noarch")]
 
 
 @pytest.mark.parametrize("duplicate_channel", [False, True])
@@ -1608,13 +1641,13 @@ def test_check_recipe_skippable_logs_channels_with_build(
         "config",
         Config(channels=[Channel("bioconda"), Channel("conda-forge")]),
     )
-    rows = [("conda-forge", "h123_1", PackageSubdir.LINUX_64)]
+    rows = [_repository_package("conda-forge", PackageSubdir.LINUX_64, "h123_1")]
     if duplicate_channel:
-        rows.append(("bioconda", "h123_1", PackageSubdir.LINUX_64))
+        rows.append(_repository_package("bioconda", PackageSubdir.LINUX_64, "h123_1"))
     monkeypatch.setattr(
         RepoData,
-        "get_package_data",
-        lambda _self, _keys, **_k: rows,
+        "get_packages",
+        lambda _self, _query: rows,
     )
 
     caplog.set_level(logging.INFO, logger="bioconda_utils.conda.recipes")
@@ -1627,7 +1660,7 @@ def test_check_recipe_skippable_logs_channels_with_build(
     assert f"channel(s) [{expected_channels}]" in caplog.text
 
     # A second distinct build remains a second variant, even in the same subdir.
-    rows.append(("conda-forge", "h456_1", PackageSubdir.LINUX_64))
+    rows.append(_repository_package("conda-forge", PackageSubdir.LINUX_64, "h456_1"))
     assert not conda_recipes.check_recipe_skippable(
         Path("samtools"),
         [Channel("bioconda"), Channel("conda-forge")],

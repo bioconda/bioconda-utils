@@ -40,7 +40,7 @@ def _filter_config(config_path: Path, platform: PackageSubdir | None) -> str:
     # Native selector filtering needs no override.
     if config.platform != os_label:
         config.platform = os_label
-    if str(config.arch) != arch:
+    if config.arch != arch:
         config.arch = arch
     namespace = cb_metadata.get_selectors(config)
 

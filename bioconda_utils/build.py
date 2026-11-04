@@ -12,7 +12,7 @@ import subprocess as sp
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import networkx as nx
 import psutil
@@ -211,7 +211,7 @@ def build(
 
     # Copy env allowing only whitelisted vars
     whitelisted_env = {
-        k: str(v)
+        k: v
         for k, v in os.environ.items()
         if allowed_env_var(k, docker_builder is not None)
     }
@@ -224,6 +224,7 @@ def build(
     rattler_args: list[str] = []
 
     package_name: str = ""
+    is_noarch: bool = False
 
     if recipe.build_system == BuildSystem.CONDA:
         args = ["--override-channels", "--no-anaconda-upload"]
@@ -256,7 +257,7 @@ def build(
             ),
         )[0]
 
-        is_noarch: bool = bool(rendered_recipe.recipe.build.noarch)
+        is_noarch = bool(rendered_recipe.recipe.build.noarch)
         package_name = rendered_recipe.recipe.package.name
 
         rattler_args = []
@@ -848,7 +849,7 @@ def build_recipes(
             logger.info("Nothing to be done for recipe %s", recipe)
             continue
 
-        skip_rattler: str = "all" if not force else "none"
+        skip_rattler: Literal["all", "none"] = "all" if not force else "none"
         tool_config: rb.ToolConfiguration = rb.ToolConfiguration(
             skip_existing=skip_rattler, test_strategy="native", keep_build=False
         )

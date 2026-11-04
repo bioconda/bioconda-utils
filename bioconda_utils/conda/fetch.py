@@ -123,7 +123,7 @@ async def async_fetch(
                 progress,
                 task,
             ):
-                result = [None] * len(coros)
+                result: list[Any] = [None] * len(coros)
                 for coro in progress.track(
                     asyncio.as_completed(coros), total=len(coros), task_id=task
                 ):

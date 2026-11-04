@@ -501,11 +501,11 @@ def diagnostics() -> None:
         soft_wrap=True,
     )
     report_console.print(
-        Text.assemble(("package subdir: ", "bold cyan"), str(config.subdir)),
+        Text.assemble(("package subdir: ", "bold cyan"), config.subdir),
         soft_wrap=True,
     )
     report_console.print(
-        Text.assemble(("conda-build root: ", "bold cyan"), str(config.croot)),
+        Text.assemble(("conda-build root: ", "bold cyan"), config.croot),
         soft_wrap=True,
     )
     report_console.print("Conda-build configuration files", style="bold")
@@ -1079,7 +1079,7 @@ def duplicates(
         raise ValueError(
             "Removing packages is only supported in case of --strict-build."
         )
-    from .conda.repodata import RepoData
+    from .conda.repodata import PackageQuery, RepoData
     from .config import load_config
 
     config_data = load_config(config)
@@ -1121,8 +1121,21 @@ def duplicates(
                     ).stdout
                 )
 
+    def package_specs(channel: Channel) -> set[tuple[str, ...]]:
+        if not strict_version and not strict_build:
+            return {
+                (name,)
+                for name in repodata.get_package_names(
+                    PackageQuery(channels=(channel,))
+                )
+            }
+        refs = repodata.get_package_refs(PackageQuery(channels=(channel,)))
+        if strict_build:
+            return {tuple(ref) for ref in refs}
+        return {(ref.name, ref.version) for ref in refs}
+
     repodata = RepoData()
-    our_package_specs = set(repodata.get_package_data(check_fields, our_channel))
+    our_package_specs = package_specs(our_channel)
     logger.info(
         "%s unique packages specs to consider in %s",
         len(our_package_specs),
@@ -1130,13 +1143,13 @@ def duplicates(
     )
     duplicate = defaultdict(list)
     for candidate_channel in channels:
-        package_specs = set(repodata.get_package_data(check_fields, candidate_channel))
+        candidate_specs = package_specs(candidate_channel)
         logger.info(
             "%s unique packages specs to consider in %s",
-            len(package_specs),
+            len(candidate_specs),
             candidate_channel,
         )
-        dups = our_package_specs & package_specs
+        dups = our_package_specs & candidate_specs
         logger.info("  (of which %s are duplicate)", len(dups))
         for spec in dups:
             duplicate[spec].append(candidate_channel)
@@ -1157,7 +1170,7 @@ def duplicates(
                     f"/files?version={spec[1]}\n"
                 )
         else:
-            table.add_row(*[str(part) for part in spec], ",".join(dup_channels))
+            table.add_row(*spec, ",".join(dup_channels))
     if not url and not remove:
         report_console.print(table)
 
@@ -1381,7 +1394,6 @@ def bioconductor_skeleton(
         bioconda-utils bioconductor-skeleton --packages DESeq2 --packages edgeR --recursive
         bioconda-utils bioconductor-skeleton --update-all"""
     _setup_runtime(loglevel, logfile, logfile_level)
-    import requests
 
     from . import bioconductor_skeleton as _bioconductor_skeleton
     from .config import load_config
@@ -1417,7 +1429,7 @@ def bioconductor_skeleton(
                     skip_if_in_channels=skip_channels,
                     needs_x=k in needs_x,
                 )
-            except (OSError, RuntimeError, ValueError, requests.RequestException):
+            except (OSError, RuntimeError, ValueError):
                 problems.append(k)
         if len(problems):
             error_console.print(

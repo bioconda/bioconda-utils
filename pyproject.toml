@@ -61,5 +61,8 @@ python_files = ["test/test_*py"]
 max_line_length = 99
 exclude = [".git", "__pycache__", "docs/source/conf.py"]
 
+[tool.pyrefly]
+search-path = ["test"]
+
 [tool.ty.src]
 exclude = []
