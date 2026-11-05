@@ -22,7 +22,6 @@ from .._types import (
     PackageSubdir,
     PkgBuildRef,
     Subdir,
-    container_platform_to_package_subdir,
 )
 from ..build_string import validate_manifest_outputs
 from .conda_build_bridge import load_all_meta, load_conda_build_config
@@ -133,7 +132,7 @@ def recipe_requires_finalized_render(recipe: Path) -> bool:
 
 def _load_platform_metas(recipe: Path, finalize: bool = True, target_platform=None):
     if target_platform is not None:
-        subdir = container_platform_to_package_subdir(target_platform)
+        subdir = target_platform.to_subdir()
     else:
         subdir = RepoData.native_subdir()
     config = load_conda_build_config(subdir=subdir)

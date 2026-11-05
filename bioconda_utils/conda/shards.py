@@ -28,7 +28,6 @@ from .._types import (
     Channel,
     RepodataRecord,
     Subdir,
-    parse_repodata_record,
 )
 from ..support.caching import get_cache_root
 from .cache import RepodataCachePolicy
@@ -67,6 +66,9 @@ class _CachedShardIndex:
     shards: dict[str, str]
     shards_base_url: str
     fetched_at: datetime.datetime
+
+    def shard_url(self, hex_hash: str) -> str:
+        return urljoin(self.shards_base_url, f"{hex_hash}.msgpack.zst")
 
 
 @dataclass
@@ -175,10 +177,6 @@ class ShardClient:
         return repodata_url.rsplit("/", 1)[0] + "/" + SHARDS_INDEX_FILENAME
 
     @staticmethod
-    def shard_url(shard_index: _CachedShardIndex, hex_hash: str) -> str:
-        return urljoin(shard_index.shards_base_url, f"{hex_hash}.msgpack.zst")
-
-    @staticmethod
     def _parse_shard_index(data: bytes, index_url: str) -> _CachedShardIndex:
         try:
             raw = _unpack_msgpack_zst(data)
@@ -245,7 +243,7 @@ class ShardClient:
             packages.update(raw_conda_packages)
 
             records = tuple(
-                parse_repodata_record(
+                RepodataRecord.from_repodata(
                     raw_record, filename=filename, default_name=package_name
                 )
                 for filename, raw_record in packages.items()
@@ -418,7 +416,7 @@ class ShardClient:
         channel: Channel,
         subdir: Subdir,
         missing: dict[str, str],
-        records_by_url: dict[str, tuple[PackageRecord, ...]],
+        records_by_url: dict[str, tuple[RepodataRecord, ...]],
     ) -> None:
         """Remove disk cache hits from ``missing`` before counting requests."""
 
@@ -440,7 +438,7 @@ class ShardClient:
         cls._disk_cache_operation(read, None)
 
     @classmethod
-    def _remember_shard(cls, url: str, records: tuple[PackageRecord, ...]) -> None:
+    def _remember_shard(cls, url: str, records: tuple[RepodataRecord, ...]) -> None:
         cls._package_shard_cache[url] = _CachedPackageShard(records)
         cls._package_shard_cache.move_to_end(url)
         while len(cls._package_shard_cache) > cls.package_shard_cache_max_entries:
@@ -457,7 +455,7 @@ class ShardClient:
         """
         if not names:
             return []
-        if channel.startswith("file://"):
+        if channel.is_local:
             return None
         try:
             index = cls._get_shard_index(channel, subdir, repodata_url)
@@ -468,7 +466,7 @@ class ShardClient:
                     # A missing name in a valid index is authoritative.
                     continue
                 # Repeated names and names sharing a shard need only one URL.
-                shard_name_by_url.setdefault(cls.shard_url(index, shard_hash), name)
+                shard_name_by_url.setdefault(index.shard_url(shard_hash), name)
             records_by_url: dict[str, tuple[RepodataRecord, ...]] = {}
             missing = cls._cached_shards(shard_name_by_url, records_by_url)
             if missing:
