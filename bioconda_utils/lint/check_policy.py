@@ -133,7 +133,7 @@ class cran_packages_to_conda_forge(LintCheck):
     """
 
     @classmethod
-    def get_repodata_names(cls, recipe: Recipe) -> list[str]:
+    def get_package_names_to_prefetch(cls, recipe: Recipe) -> list[str]:
         deps = recipe.get_deps_dict()
         if "R" in deps and any("run" in location for location in deps["R"]):
             return list(deps)

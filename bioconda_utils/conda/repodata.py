@@ -200,8 +200,11 @@ class RepoData:
     def _cache_path(self, url: str) -> Path:
         return self.get_cache_dir() / (sha256(url.encode()).hexdigest() + ".sqlite")
 
-    def _read_cache(self, path: Path) -> sqlite3.Connection | None:
-        """Open a fresh database without deserializing its package records."""
+    def _open_fresh_cache(self, path: Path) -> sqlite3.Connection | None:
+        """Open a fresh, valid cache for reading; the caller closes the connection.
+
+        Return None if the cache is absent, expired, or invalid.
+        """
         if not path.exists():
             return None
         connection = None
@@ -357,7 +360,7 @@ class RepoData:
                 yield connection
             return
         path = self._cache_path(url)
-        connection = self._read_cache(path)
+        connection = self._open_fresh_cache(path)
         if connection is None:
             path.parent.mkdir(parents=True, exist_ok=True)
             # Hold only one repository lock at a time. A refresh builds one
@@ -366,7 +369,7 @@ class RepoData:
                 file_lock(path.with_suffix(".lock")),
                 file_lock(path.parent / "refresh.lock"),
             ):
-                connection = self._read_cache(path)
+                connection = self._open_fresh_cache(path)
                 if connection is None:
                     # The refresh lock excludes every active builder. Recover
                     # temporary files left by SIGKILL without touching other files.
@@ -378,7 +381,7 @@ class RepoData:
                     ):
                         self._write_cache(path, raw)
                     del raw
-                    connection = self._read_cache(path)
+                    connection = self._open_fresh_cache(path)
                     if connection is None:
                         raise RuntimeError(f"New repodata cache is invalid: {path}")
         with closing(connection):
@@ -388,14 +391,14 @@ class RepoData:
     def _open_query_repository(self, channel: Channel, subdir: Subdir, names):
         url = channel.repodata_url(subdir)
         if not channel.is_local:
-            connection = self._read_cache(self._cache_path(url))
+            connection = self._open_fresh_cache(self._cache_path(url))
             if connection is not None:
                 with closing(connection):
                     yield connection
                 return
         records = None
         if names is not None:
-            records = ShardClient.get_repository_shards(channel, subdir, names, url)
+            records = ShardClient.try_get_package_records(channel, subdir, names, url)
         if records is None:
             with self._open_repository(channel, subdir) as connection:
                 yield connection
@@ -421,7 +424,7 @@ class RepoData:
             url = channel.repodata_url(subdir)
             if channel.is_local:
                 continue
-            connection = self._read_cache(self._cache_path(url))
+            connection = self._open_fresh_cache(self._cache_path(url))
             if connection is None:
                 return False
             connection.close()
@@ -441,11 +444,11 @@ class RepoData:
             # Local channels are read afresh by queries; preloading is pointless.
             if channel.is_local:
                 continue
-            connection = self._read_cache(self._cache_path(url))
+            connection = self._open_fresh_cache(self._cache_path(url))
             if connection is not None:
                 connection.close()
                 continue
-            if ShardClient.get_repository_shards(channel, subdir, names, url) is None:
+            if ShardClient.try_get_package_records(channel, subdir, names, url) is None:
                 with self._open_repository(channel, subdir):
                     pass
 

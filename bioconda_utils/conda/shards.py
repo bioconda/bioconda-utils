@@ -113,7 +113,7 @@ class ShardClient:
         policy: RepodataCachePolicy | None = None,
     ) -> None:
         """Refresh mutable indexes while retaining immutable package shards."""
-        cls.clear_caches()
+        cls.clear_memory_caches()
         cls._disk_cache_disabled = False
         cls.cache_dir = directory.resolve() if directory is not None else None
         cls.cache_policy = policy or RepodataCachePolicy.for_run(refresh=refresh)
@@ -166,7 +166,8 @@ class ShardClient:
             return default
 
     @classmethod
-    def clear_caches(cls) -> None:
+    def clear_memory_caches(cls) -> None:
+        """Clear parsed indexes, package records, and retry cooldowns in memory."""
         cls._shard_index_cache.clear()
         cls._package_shard_cache.clear()
         cls._package_shards_unavailable.clear()
@@ -329,16 +330,15 @@ class ShardClient:
         return index
 
     @classmethod
-    def _cached_shards(
+    def _load_memory_shards(
         cls,
         shard_name_by_url: dict[str, str],
-        records_by_url: dict[str, tuple[RepodataRecord, ...]],
-    ) -> dict[str, str]:
-        """Fill **records_by_url** from cached shard records.
+    ) -> tuple[dict[str, tuple[RepodataRecord, ...]], dict[str, str]]:
+        """Return cached records by URL and names of shards still missing by URL.
 
-        Return the url->name mapping of shards still to download. Raise
-        ShardsUnavailable when a requested shard is within its retry timeout.
+        Raise ShardsUnavailable when a requested shard is within its retry timeout.
         """
+        records_by_url: dict[str, tuple[RepodataRecord, ...]] = {}
         missing: dict[str, str] = {}
         now = datetime.datetime.now(datetime.UTC)
         for url, name in shard_name_by_url.items():
@@ -356,7 +356,7 @@ class ShardClient:
             ):
                 raise ShardsUnavailable("Package shard retry cooldown is active")
             missing[url] = name
-        return missing
+        return records_by_url, missing
 
     @classmethod
     def _download_shards(
@@ -445,10 +445,10 @@ class ShardClient:
             cls._package_shard_cache.popitem(last=False)
 
     @classmethod
-    def get_repository_shards(
+    def try_get_package_records(
         cls, channel: Channel, subdir: Subdir, names: list[str], repodata_url: str
     ) -> list[RepodataRecord] | None:
-        """Return targeted records, or None when full repodata is needed.
+        """Return requested package records, or None for full-repodata fallback.
 
         A missing name in a valid index is authoritative. Any failed package
         download falls back for the whole repository, avoiding duplicate rows.
@@ -467,8 +467,7 @@ class ShardClient:
                     continue
                 # Repeated names and names sharing a shard need only one URL.
                 shard_name_by_url.setdefault(index.shard_url(shard_hash), name)
-            records_by_url: dict[str, tuple[RepodataRecord, ...]] = {}
-            missing = cls._cached_shards(shard_name_by_url, records_by_url)
+            records_by_url, missing = cls._load_memory_shards(shard_name_by_url)
             if missing:
                 cls._read_disk_shards(channel, subdir, missing, records_by_url)
             if len(missing) >= cls.max_missing_shards:

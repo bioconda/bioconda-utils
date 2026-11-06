@@ -117,7 +117,7 @@ def mock_repodata(case, monkeypatch):
     monkeypatch.setattr(repodata.RepoData, "_open_repository", open_repository)
     monkeypatch.setattr(
         shards.ShardClient,
-        "get_repository_shards",
+        "try_get_package_records",
         lambda channel, subdir, names, repodata_url: None,
     )
 

@@ -586,7 +586,7 @@ def test_shard_indexes_follow_eight_hour_policy(sharded, cache_layer, age_hours)
             expire=ShardClient.cache_policy.max_age,
         )
     if cache_layer == "disk":
-        ShardClient.clear_caches()
+        ShardClient.clear_memory_caches()
     set_index(repository, bodies, example="new")
     set_shard(repository, bodies, [record(version="new")], shard_hash="new")
 
@@ -632,7 +632,7 @@ def test_disk_index_refresh_reuses_unchanged_shards(sharded, refresh):
         "version", channels=Channel("high"), name=["example", "other"]
     ) == ["1", "2"]
     # Refresh must not repeatedly invalidate the newly fetched index.
-    ShardClient.clear_caches()
+    ShardClient.clear_memory_caches()
     assert repository.get_package_data(
         "version", channels=Channel("high"), name="example"
     ) == ["1"]
@@ -657,7 +657,7 @@ def test_corrupt_disk_entries_are_redownloaded(sharded, kind, caplog):
             expire=ShardClient.cache_policy.max_age if kind == "index-v2" else None,
         )
     for _ in range(2):
-        ShardClient.clear_caches()
+        ShardClient.clear_memory_caches()
         assert repository.get_package_data(
             "version", channels=Channel("high"), name="example"
         ) == ["1"]
@@ -684,7 +684,7 @@ def test_corrupt_disk_database_disables_cache_without_losing_metadata(
             "version", channels=Channel("high"), name="example"
         ) == ["1"]
         # Clearing parsed metadata must not repeatedly reopen the broken cache.
-        ShardClient.clear_caches()
+        ShardClient.clear_memory_caches()
 
     assert len(requests) == 4
     assert damaged.read_bytes() == b"broken SQLite cache"
@@ -700,7 +700,7 @@ def test_corrupt_disk_database_disables_cache_without_losing_metadata(
     assert repository.get_package_data(
         "version", channels=Channel("high"), name="example"
     ) == ["1"]
-    ShardClient.clear_caches()
+    ShardClient.clear_memory_caches()
     assert repository.get_package_data(
         "version", channels=Channel("high"), name="example"
     ) == ["1"]
@@ -730,7 +730,7 @@ def test_disk_cache_storage_errors_preserve_results(
         ) == ["1"]
         with ShardClient._disk_cache() as cache:
             cache.set(("shard", requests[-1]), b"corrupt")
-        ShardClient.clear_caches()
+        ShardClient.clear_memory_caches()
 
     original = getattr(diskcache.Cache, operation)
     failures = []
@@ -1047,7 +1047,7 @@ def test_threshold_excludes_persistently_cached_shards(sharded, monkeypatch, new
     repository.prefetch(["example", "other"])
     assert len(requests) == 3
 
-    ShardClient.clear_caches()
+    ShardClient.clear_memory_caches()
     monkeypatch.setattr(ShardClient, "max_missing_shards", 2)
     names = ["example", "other", "last"] if new_shard else ["example", "other"]
     repository.prefetch(names)

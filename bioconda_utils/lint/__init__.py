@@ -269,7 +269,7 @@ class LintCheck(metaclass=LintCheckMeta):
     requires: ClassVar[list[type[LintCheck]]] = []
 
     @classmethod
-    def get_repodata_names(cls, recipe: _recipe.Recipe) -> Iterable[str]:
+    def get_package_names_to_prefetch(cls, recipe: _recipe.Recipe) -> Iterable[str]:
         """Package names this check will query, for batched metadata prefetch."""
         return ()
 
@@ -708,8 +708,8 @@ class Linter:
             check
             for check in get_checks()
             if str(check) not in globally_skipped
-            and check.get_repodata_names.__func__
-            is not LintCheck.get_repodata_names.__func__
+            and check.get_package_names_to_prefetch.__func__
+            is not LintCheck.get_package_names_to_prefetch.__func__
         ]
         if not metadata_checks:
             return
@@ -751,7 +751,7 @@ class Linter:
                         if str(check) not in skipped:
                             names.update(
                                 name
-                                for name in check.get_repodata_names(recipe)
+                                for name in check.get_package_names_to_prefetch(recipe)
                                 if isinstance(name, str) and name
                             )
                 except (AttributeError, KeyError, TypeError, ValueError):

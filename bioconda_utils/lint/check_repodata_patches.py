@@ -10,7 +10,7 @@ class repodata_patches_no_version_bump(LintCheck):
     """
 
     @classmethod
-    def get_repodata_names(cls, recipe: Recipe) -> tuple[str, ...]:
+    def get_package_names_to_prefetch(cls, recipe: Recipe) -> tuple[str, ...]:
         return (recipe.name,) if recipe.name == "bioconda-repodata-patches" else ()
 
     def check_recipe(self, recipe: Recipe) -> None:

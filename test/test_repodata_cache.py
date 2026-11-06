@@ -54,7 +54,7 @@ def repository(monkeypatch):
     monkeypatch.setattr(RepoData, "platforms", ["linux-64", "noarch"])
     monkeypatch.setattr(
         ShardClient,
-        "get_repository_shards",
+        "try_get_package_records",
         lambda channel, subdir, names, repodata_url: None,
     )
     return RepoData()
@@ -224,7 +224,7 @@ def test_full_repodata_coverage_does_not_require_local_channels(
     def forbid_cache_read(*args):
         pytest.fail("Local channels must not inspect persistent metadata")
 
-    monkeypatch.setattr(repository, "_read_cache", forbid_cache_read)
+    monkeypatch.setattr(repository, "_open_fresh_cache", forbid_cache_read)
     assert repository.has_fresh_full_repodata()
 
 
@@ -448,7 +448,7 @@ def test_failed_refresh_preserves_previous_cache(repository, monkeypatch):
     )
     with pytest.raises(OSError, match="interrupted write"):
         repository._write_cache(path, repodata(name="new"))
-    with closing(repository._read_cache(path)) as connection:
+    with closing(repository._open_fresh_cache(path)) as connection:
         assert connection.execute("SELECT name FROM packages").fetchall() == [
             ("previous",)
         ]
@@ -459,9 +459,9 @@ def test_refresh_keeps_active_readers_consistent(repository):
     path = repository._cache_path(Channel("bioconda").repodata_url("noarch"))
     path.parent.mkdir()
     repository._write_cache(path, repodata(name="old"))
-    with closing(repository._read_cache(path)) as old:
+    with closing(repository._open_fresh_cache(path)) as old:
         repository._write_cache(path, repodata(name="new"))
-        with closing(repository._read_cache(path)) as new:
+        with closing(repository._open_fresh_cache(path)) as new:
             assert old.execute("SELECT name FROM packages").fetchall() == [("old",)]
             assert new.execute("SELECT name FROM packages").fetchall() == [("new",)]
 

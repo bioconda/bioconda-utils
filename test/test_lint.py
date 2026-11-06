@@ -265,7 +265,7 @@ def test_metadata_prefetch_respects_disabled_checks(monkeypatch, tmp_path, skip)
         requires: ClassVar = [prerequisite]
 
         @classmethod
-        def get_repodata_names(cls, recipe):
+        def get_package_names_to_prefetch(cls, recipe):
             return [recipe.name]
 
     monkeypatch.setattr(lint, "get_checks", lambda: [prerequisite, metadata_check])
@@ -323,7 +323,7 @@ def test_lint_only_parses_recipes_once_when_full_metadata_is_fresh(
     config = Config(channels=[Channel("bioconda")])
     monkeypatch.setattr(RepoData, "config", config)
     monkeypatch.setattr(RepoData, "platforms", ["noarch"])
-    monkeypatch.setattr(ShardClient, "get_repository_shards", lambda *args: None)
+    monkeypatch.setattr(ShardClient, "try_get_package_records", lambda *args: None)
     path = tmp_path / "example"
     path.mkdir()
     (path / "meta.yaml").write_text("package: {name: example, version: 1}\n")
