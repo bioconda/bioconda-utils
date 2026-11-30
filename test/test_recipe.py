@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,7 @@ from ruamel.yaml import YAML
 from bioconda_utils.recipe import (
     DuplicateKey,
     EmptyRecipe,
+    HasSelector,
     MissingKey,
     MissingMetaYaml,
     Recipe,
@@ -92,6 +94,24 @@ def test_stub_repr_renders_reldir_not_a_method():
     assert repr(r) == 'Recipe("sina")'
     assert "built-in method" not in repr(r)
     assert "as_posix" not in repr(r)
+
+
+def test_replace_reports_selector_line(caplog):
+    recipe = Recipe(Path("recipes/example"), Path("recipes"))
+    recipe.load_from_string('package:\n  name: example\n  version: "1.0"  # [linux]\n')
+
+    with pytest.raises(HasSelector) as exc_info:
+        recipe.replace("1.0", "2.0", within=["package"])
+
+    with caplog.at_level(logging.INFO):
+        exc_info.value.log()
+
+    message = (
+        "example cannot replace text automatically because of a platform selector"
+        " (at line 3)"
+    )
+    assert caplog.messages == [message]
+    assert str(exc_info.value) == message
 
 
 def test_empty_recipe(tmp_path):
