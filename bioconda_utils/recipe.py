@@ -106,13 +106,6 @@ class HasSelector(RecipeError):
 
     template = "%s"
 
-    def __init__(self, item, *, line):
-        super().__init__(
-            item,
-            message="cannot replace text automatically because of a platform selector",
-            line=line,
-        )
-
 
 class MissingMetaYaml(RecipeError):
     """Raised when FileNotFoundError is encountered
@@ -780,7 +773,11 @@ class Recipe:
             if not re_before.search(line):
                 continue
             if re_select.search(line):
-                raise HasSelector(self, line=lineno + 1)
+                raise HasSelector(
+                    self,
+                    message="cannot replace text automatically because of a line selector",
+                    line=lineno + 1,
+                )
             new = re_before.sub(after, line)
             logger.debug("%i - %s", lineno, self.meta_yaml[lineno])
             logger.debug("%i + %s", lineno, new)

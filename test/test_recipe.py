@@ -1,4 +1,5 @@
 import logging
+import pickle
 from pathlib import Path
 
 import pytest
@@ -106,12 +107,13 @@ def test_replace_reports_selector_line(caplog):
     with caplog.at_level(logging.INFO):
         exc_info.value.log()
 
-    message = (
-        "example cannot replace text automatically because of a platform selector"
-        " (at line 3)"
-    )
+    message = "example cannot replace text automatically because of a line selector (at line 3)"
     assert caplog.messages == [message]
     assert str(exc_info.value) == message
+
+    restored = pickle.loads(pickle.dumps(exc_info.value))
+    assert restored.line == 3
+    assert str(restored) == message
 
 
 def test_empty_recipe(tmp_path):
