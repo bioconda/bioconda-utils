@@ -10,6 +10,7 @@ from copy import copy
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote
 
 import backoff
 import cachetools
@@ -89,7 +90,7 @@ class GitHubHandler:
     def get_file_relurl(self, path: Path, branch_name: str = "master") -> str:
         """Format domain relative url for **path** on **branch_name**"""
         return "/{user}/{repo}/tree/{branch_name}/{path}".format(
-            branch_name=branch_name, path=path, **self.var_default
+            branch_name=quote(branch_name), path=quote(path.as_posix()), **self.var_default
         )
 
     async def login(self, *args, **kwargs) -> bool:
