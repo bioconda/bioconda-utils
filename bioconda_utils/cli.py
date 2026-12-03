@@ -1718,9 +1718,7 @@ def autobump(
 
         # Check for new versions and update the SHA afterwards
         if not no_check_version_update:
-            # UpdateVersion selects a hoster per-URL via Hoster.select_hoster
-            # directly (hoster_factory is no longer injected), so we pass only
-            # the unparsed-urls output file.
+            # Pass configured release pages alongside the unparsed URLs report.
             scanner.add(autobump.UpdateVersion, unparsed_urls, config_data.autobump_release_urls)
             if fetch_requirements:
                 # This attempts to determine dependencies exported by PyPi packages,
