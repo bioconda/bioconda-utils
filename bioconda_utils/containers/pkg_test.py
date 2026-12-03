@@ -2,6 +2,7 @@
 Mulled Tests
 """
 
+import base64
 import json
 import logging
 import os
@@ -42,15 +43,15 @@ def get_test_command(path: Path) -> str:
     path = Path(path)
     test_scripts = {
         "run_test.sh": "bash -e",
-        "run_test.py": "python -",
-        "run_test.pl": "perl -",
-        "run_test.r": "Rscript -",
-        "run_test.lua": "lua -",
+        "run_test.py": "python",
+        "run_test.pl": "perl",
+        "run_test.r": "Rscript",
+        "run_test.lua": "lua",
     }
     with tempfile.TemporaryDirectory() as tmp:
         for tar, member in stream_conda_info(path):
             if member.name.startswith("info/recipe/"):
-                tar.extract(member, tmp)
+                tar.extract(member, tmp, filter="data")
         input_dir = Path(tmp) / "info" / "recipe"
         recipe_meta = MetaData(str(input_dir))
         tests_commands = recipe_meta.get_value("test/commands")
@@ -60,12 +61,17 @@ def get_test_command(path: Path) -> str:
         for name, interpreter in test_scripts.items():
             script = input_dir / name
             if script.is_file():
-                code = shlex.quote(script.read_text(encoding="utf-8"))
-                scripts.append(f"printf '%s' {code} | {interpreter}")
+                code = base64.b64encode(script.read_bytes()).decode("ascii")
+                scripts.append(
+                    f"""(script_dir=$(mktemp -d) && trap 'rm -f "$script_dir/{name}"; rmdir "$script_dir"' EXIT"""
+                    f""" && printf '%s' {shlex.quote(code)} | base64 -d > "$script_dir/{name}" """
+                    f' && {interpreter} "$script_dir/{name}")'
+                )
 
     tests = [
         "/usr/local/env-execute true",
         ". /usr/local/env-activate.sh",
+        "export PREFIX=/usr/local",
     ]
     if tests_imports or tests_commands:
         if tests_commands:
@@ -87,8 +93,7 @@ def get_test_command(path: Path) -> str:
     tests = tests.replace("$PREFIX", "/usr/local")
     tests = tests.replace("${PREFIX}", "/usr/local")
 
-    if scripts:
-        tests = " && ".join([tests, "export PREFIX=/usr/local", *scripts])
+    tests = " && ".join([tests, *scripts])
     return f"bash -c {shlex.quote(tests)}"
 
 
