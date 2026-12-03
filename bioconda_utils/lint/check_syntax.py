@@ -55,6 +55,23 @@ class version_constraints_missing_whitespace(LintCheck):
         return True
 
 
+class invalid_version_operator(LintCheck):
+    """Version constraints must place ``=`` after ``>`` or ``<``.
+
+    Use ``>=`` and ``<=`` for inclusive comparisons.
+    """
+
+    def check_recipe(self, recipe: Recipe) -> None:
+        constraints = re.compile(r"^[^\s<>=!~]+\s*([<>=!~]\S*)")
+        invalid_operator = re.compile(r"(?:^|[,|])=(?:<|>)")
+        for section in ("build", "host", "run", "run_constrained"):
+            for path, specs in recipe.get_all_section_occurrences(f"requirements/{section}").items():
+                for index, spec in enumerate(specs):
+                    match = constraints.match(spec)
+                    if match and invalid_operator.search(match[1]):
+                        self.message(section=f"{path}/{index}")
+
+
 class extra_identifiers_not_list(LintCheck):
     """The extra/identifiers section must be a list
 
