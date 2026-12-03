@@ -36,7 +36,7 @@ class conflicting_build_scripts(LintCheck):
     """
 
     def check_recipe(self, recipe: Recipe) -> None:
-        if recipe.get("build/script", None) is not None and (recipe.dir / "build.sh").is_file():
+        if recipe.get("build/script", None) and (recipe.dir / "build.sh").is_file():
             self.message(section="build/script")
 
 
