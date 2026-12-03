@@ -1263,10 +1263,11 @@ class CreatePullRequest(GitFilter):
             template_name = "autobump_update_pinning_pr.md"
         template = jinja.get_template(template_name)
 
+        recipe_path = recipe.dir.resolve().relative_to(self.git.working_dir)
         context = template.new_context(
             {
                 "r": recipe,
-                "recipe_relurl": self.ghub.get_file_relurl(recipe.dir, branch_name),
+                "recipe_relurl": self.ghub.get_file_relurl(recipe_path, branch_name),
                 "author": author,
                 "author_is_member": await self.ghub.is_member(author)
                 if author
