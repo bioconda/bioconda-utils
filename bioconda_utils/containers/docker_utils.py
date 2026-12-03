@@ -127,7 +127,9 @@ for subdir in {local_channel_subdirs}; do
   while IFS= read -r -d '' package; do
     destination='{self.container_staging}'/"${{subdir}}/${{package##*/}}"
     cp -- "${{package}}" "${{destination}}"
-    chown {self.user_info[uid]}:{self.user_info[gid]} "${{destination}}"
+    find -L "${{destination}}" -maxdepth 0 \
+      \( ! -uid {self.user_info[uid]} -o ! -gid {self.user_info[gid]} \) \
+      -exec chown {self.user_info[uid]}:{self.user_info[gid]} {{}} +
   done < <(
     find "${{output_subdir}}" -maxdepth 1 -type f \
       \( -name '*.tar.bz2' -o -name '*.conda' \) -print0
@@ -227,9 +229,10 @@ find /opt/conda/conda-bld \
 #While technically better, this is slower and more prone to breaking
 #cp `conda-build {self.conda_build_args} {self.container_recipe}/meta.yaml --output | grep -e '\.tar\.bz2$' -e '\.conda$')` {self.container_staging}/{arch}
 conda index {self.container_staging}
-# Ensure permissions are correct on the host.
-HOST_USER={self.user_info[uid]}
-chown $HOST_USER:$HOST_USER {self.container_staging}/{arch}/*
+# Ensure ownership is correct on the host.
+find -L '{self.container_staging}/{arch}' -mindepth 1 -maxdepth 1 ! -name '.*' \
+  \( ! -uid {self.user_info[uid]} -o ! -gid {self.user_info[gid]} \) \
+  -exec chown {self.user_info[uid]}:{self.user_info[gid]} {{}} +
 """
 
 # ----------------------------------------------------------------------------
