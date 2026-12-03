@@ -62,13 +62,21 @@ class invalid_version_operator(LintCheck):
     """
 
     def check_recipe(self, recipe: Recipe) -> None:
-        constraints = re.compile(r"^[^\s<>=!~]+\s*([<>=!~]\S*)")
-        invalid_operator = re.compile(r"(?:^|[,|])=(?:<|>)")
+        package = re.compile(r"^[^\s<>=!~\[(]+\s*")
+        invalid_operator = re.compile(r"(?:^|[,|(])\s*=(?:<|>)")
+        version_field = re.compile(r"""(?:^|,)\s*version\s*=\s*(?:'([^']*)'|"([^"]*)"|([^,]+))""")
         for section in ("build", "host", "run", "run_constrained"):
             for path, specs in recipe.get_all_section_occurrences(f"requirements/{section}").items():
+                if not isinstance(specs, list):
+                    continue
                 for index, spec in enumerate(specs):
-                    match = constraints.match(spec)
-                    if match and invalid_operator.search(match[1]):
+                    if not isinstance(spec, str):
+                        continue
+                    constraint = package.sub("", spec, count=1)
+                    if constraint.startswith("["):
+                        field = version_field.search(constraint[1:].removesuffix("]"))
+                        constraint = next((value for value in field.groups() if value is not None), "") if field else ""
+                    if invalid_operator.search(constraint):
                         self.message(section=f"{path}/{index}")
 
 
