@@ -1721,7 +1721,7 @@ def autobump(
             # UpdateVersion selects a hoster per-URL via Hoster.select_hoster
             # directly (hoster_factory is no longer injected), so we pass only
             # the unparsed-urls output file.
-            scanner.add(autobump.UpdateVersion, unparsed_urls)
+            scanner.add(autobump.UpdateVersion, unparsed_urls, config_data.autobump_release_urls)
             if fetch_requirements:
                 # This attempts to determine dependencies exported by PyPi packages,
                 # requires running setup.py, so only enabled on request.
