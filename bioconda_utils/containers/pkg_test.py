@@ -40,22 +40,33 @@ def get_test_command(path: Path) -> str:
     from conda_package_streaming.package_streaming import stream_conda_info
 
     path = Path(path)
-    tmp = tempfile.mkdtemp()
-    for tar, member in stream_conda_info(path):
-        if member.name.startswith("info/recipe/"):
-            tar.extract(member, tmp)
-    input_dir = Path(tmp) / "info" / "recipe"
+    test_scripts = {
+        "run_test.sh": "bash -e",
+        "run_test.py": "python -",
+        "run_test.pl": "perl -",
+        "run_test.r": "Rscript -",
+        "run_test.lua": "lua -",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        for tar, member in stream_conda_info(path):
+            if member.name.startswith("info/recipe/"):
+                tar.extract(member, tmp)
+        input_dir = Path(tmp) / "info" / "recipe"
+        recipe_meta = MetaData(str(input_dir))
+        tests_commands = recipe_meta.get_value("test/commands")
+        tests_imports = recipe_meta.get_value("test/imports")
+        requirements = recipe_meta.get_value("requirements/run")
+        scripts = []
+        for name, interpreter in test_scripts.items():
+            script = input_dir / name
+            if script.is_file():
+                code = shlex.quote(script.read_text(encoding="utf-8"))
+                scripts.append(f"printf '%s' {code} | {interpreter}")
 
     tests = [
         "/usr/local/env-execute true",
         ". /usr/local/env-activate.sh",
     ]
-    recipe_meta = MetaData(str(input_dir))
-
-    tests_commands = recipe_meta.get_value("test/commands")
-    tests_imports = recipe_meta.get_value("test/imports")
-    requirements = recipe_meta.get_value("requirements/run")
-
     if tests_imports or tests_commands:
         if tests_commands:
             tests.append(" && ".join(tests_commands))
@@ -76,6 +87,8 @@ def get_test_command(path: Path) -> str:
     tests = tests.replace("$PREFIX", "/usr/local")
     tests = tests.replace("${PREFIX}", "/usr/local")
 
+    if scripts:
+        tests = " && ".join([tests, "export PREFIX=/usr/local", *scripts])
     return f"bash -c {shlex.quote(tests)}"
 
 
