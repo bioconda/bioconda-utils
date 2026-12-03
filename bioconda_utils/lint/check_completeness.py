@@ -28,6 +28,18 @@ class missing_build_number(LintCheck):
             self.message(section="build")
 
 
+class conflicting_build_scripts(LintCheck):
+    """A recipe cannot define both ``build/script`` and ``build.sh``.
+
+    Keep a single build entry point: either the script in the recipe metadata
+    or the build.sh file alongside meta.yaml.
+    """
+
+    def check_recipe(self, recipe: Recipe) -> None:
+        if recipe.get("build/script", None) is not None and (recipe.dir / "build.sh").is_file():
+            self.message(section="build/script")
+
+
 class missing_home(LintCheck):
     """The recipe is missing an ``about/home`` entry with a homepage URL.
 
