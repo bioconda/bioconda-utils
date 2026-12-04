@@ -601,6 +601,7 @@ class RecipeBuilder:
 
         # Write build script to tempfile
         build_dir = Path(os.path.realpath(tempfile.mkdtemp()))
+        variant_dir: Path | None = None
 
         match build_system:
             case BuildSystem.CONDA:
@@ -632,15 +633,26 @@ class RecipeBuilder:
                 build_args_list = [rattler_args]
                 global_variants = get_rattler_build_global_variants_paths()
 
-                # TODO (rb): should we also allow `conda_build_config.yaml` as per rattler-build docs?
-                local_variant: Path = recipe_dir / "variants.yaml"
-                global_variants.append(local_variant)
-
-                for variant in global_variants:
+                for i, variant in enumerate(global_variants):
                     if variant.exists():
+                        variant_dir = build_dir / "variants"
+                        variant_dir.mkdir(exist_ok=True)
+                        variant_dir.chmod(0o755)
+                        name = f"variant_{i}.yaml"
+                        staged_variant = variant_dir / name
+                        shutil.copyfile(variant, staged_variant)
+                        staged_variant.chmod(0o644)
+                        container_variant = Path("/opt/bioconda-build-variants") / name
                         build_args_list.append(
-                            f"--variant-config {quote(variant.as_posix())}"
+                            f"--variant-config {quote(container_variant.as_posix())}"
                         )
+
+                local_variant: Path = recipe_dir / "variants.yaml"
+                if local_variant.exists():
+                    container_variant = Path(self.container_recipe) / "variants.yaml"
+                    build_args_list.append(
+                        f"--variant-config {quote(container_variant.as_posix())}"
+                    )
 
                 self.rattler_build_args = " ".join(build_args_list)
                 self.conda_build_args = ""
@@ -686,6 +698,8 @@ class RecipeBuilder:
             "-v",
             f"{recipe_dir}:{self.container_recipe}",
         ]
+        if variant_dir is not None:
+            cmd += ["-v", f"{variant_dir}:/opt/bioconda-build-variants:ro"]
         # Persist caches across the containers of one build run. Containers
         # are ephemeral (--rm); without this, every recipe re-downloads
         # repodata and its build/host env packages. conda's package cache is

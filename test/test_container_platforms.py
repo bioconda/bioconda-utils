@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import shlex
 import subprocess as sp
 import sys
 from pathlib import Path
@@ -562,7 +563,9 @@ def test_ensure_build_image_fails_when_image_cannot_be_pulled(monkeypatch):
         )
 
 
-def _rattler_run_command(monkeypatch, tmp_path, container_cache):
+def _rattler_run_command(
+    monkeypatch, tmp_path, container_cache, global_variants=None, recipe_dir=None
+):
     """Run build_recipe for a rattler recipe with a stubbed docker client."""
     commands = []
     builder = docker_utils.RecipeBuilder.__new__(docker_utils.RecipeBuilder)
@@ -583,7 +586,7 @@ def _rattler_run_command(monkeypatch, tmp_path, container_cache):
     monkeypatch.setattr(
         docker_utils,
         "get_rattler_build_global_variants_paths",
-        list,
+        lambda: global_variants or [],
     )
     monkeypatch.setattr(
         docker_utils,
@@ -592,7 +595,7 @@ def _rattler_run_command(monkeypatch, tmp_path, container_cache):
     )
 
     builder.build_recipe(
-        tmp_path,
+        recipe_dir or tmp_path,
         build_args="",
         rattler_args="",
         env={},
@@ -600,6 +603,59 @@ def _rattler_run_command(monkeypatch, tmp_path, container_cache):
         live_logs=False,
     )
     return commands[0]
+
+
+@pytest.mark.parametrize("has_local_variant", [False, True])
+def test_rattler_variant_configs_use_container_paths(
+    monkeypatch, tmp_path, has_local_variant
+):
+    recipe = tmp_path / "recipe with spaces"
+    recipe.mkdir()
+    if has_local_variant:
+        (recipe / "variants.yaml").write_text("python: ['3.12']\n")
+    configs = [tmp_path / "first", tmp_path / "second"]
+    for i, directory in enumerate(configs):
+        directory.mkdir()
+        (directory / "variants.yaml").write_text(f"value: [{i}]\n")
+    global_variants = [
+        configs[0] / "variants.yaml",
+        tmp_path / "missing.yaml",
+        configs[1] / "variants.yaml",
+    ]
+
+    previous_umask = os.umask(0o077)
+    try:
+        cmd = _rattler_run_command(
+            monkeypatch, tmp_path, tmp_path / "cache", global_variants, recipe
+        )
+    finally:
+        os.umask(previous_umask)
+    mounts = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-v"]
+    script_mount = next(
+        mount for mount in mounts if mount.endswith(":/opt/build_script.bash")
+    )
+    script = Path(script_mount.split(":", 1)[0]).read_text()
+    command = next(
+        line for line in script.splitlines() if line.startswith("rattler-build build ")
+    )
+    args = shlex.split(command)
+    variants = [args[i + 1] for i, arg in enumerate(args) if arg == "--variant-config"]
+
+    assert variants == [
+        "/opt/bioconda-build-variants/variant_0.yaml",
+        "/opt/bioconda-build-variants/variant_2.yaml",
+        *(["/opt/recipe/variants.yaml"] if has_local_variant else []),
+    ]
+    variant_mount = next(
+        mount for mount in mounts if mount.endswith(":/opt/bioconda-build-variants:ro")
+    )
+    staged = Path(variant_mount.split(":", 1)[0])
+    assert (staged / "variant_0.yaml").read_text() == "value: [0]\n"
+    assert (staged / "variant_2.yaml").read_text() == "value: [1]\n"
+    assert staged.stat().st_mode & 0o777 == 0o755
+    assert (staged / "variant_0.yaml").stat().st_mode & 0o777 == 0o644
+    assert (staged / "variant_2.yaml").stat().st_mode & 0o777 == 0o644
+    assert f"{recipe}:/opt/recipe" in mounts
 
 
 def test_container_cache_mounts_conda_and_rattler_subdirs(monkeypatch, tmp_path):
