@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.3.1](https://github.com/bioconda/bioconda-utils/compare/v5.3.0...v5.3.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* after successful build in container, chown selectively to avoid that packages where the build process has insufficient permissions (and which have not been built during this run) are chowned ([#1156](https://github.com/bioconda/bioconda-utils/issues/1156)) ([780f46e](https://github.com/bioconda/bioconda-utils/commit/780f46e009e0faf5a77ae1b99e4430157766c1e6))
+
 ## [5.3.0](https://github.com/bioconda/bioconda-utils/compare/v5.2.0...v5.3.0) (2026-11-02)
 
 

@@ -4,6 +4,7 @@ import os
 import subprocess as sp
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -114,19 +115,51 @@ def test_recipe_builder_legacy_arch_uses_target_platform():
     assert docker_utils.RecipeBuilder._output_subdir(builder, noarch=True) == "noarch"
 
 
-def test_publish_built_packages_uses_host_uid_and_gid():
-    builder = Mock(
-        container_staging="/opt/host-conda-bld",
-        user_info={"uid": 123, "gid": 456},
-    )
-    script = docker_utils.PUBLISH_BUILT_PACKAGES_TEMPLATE.format_map(
-        {
-            "self": builder,
-            "local_channel_subdirs": docker_utils.LOCAL_CHANNEL_SUBDIR_ARGS,
-        }
-    )
+@pytest.mark.parametrize("backend", ["conda", "rattler"])
+@pytest.mark.parametrize("uid_offset,gid_offset", [(0, 0), (1, 0), (0, 1)])
+def test_container_ownership_skips_matching_entries(
+    tmp_path, backend, uid_offset, gid_offset
+):
+    staging = tmp_path / "staging"
+    staging_subdir = staging / "linux-64"
+    staging_subdir.mkdir(parents=True)
+    (staging_subdir / "repodata.json").write_text("{}")
 
-    assert 'chown 123:456 "${destination}"' in script
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    chown = bin_dir / "chown"
+    chown.write_text("#!/bin/sh\nexit 1\n")
+    chown.chmod(0o755)
+    builder = SimpleNamespace(
+        container_staging=str(staging),
+        user_info={"uid": os.getuid() + uid_offset, "gid": os.getgid() + gid_offset},
+    )
+    if backend == "conda":
+        build_output = tmp_path / "build-output"
+        output_subdir = build_output / "linux-64"
+        output_subdir.mkdir(parents=True)
+        (output_subdir / "package with spaces.conda").write_text("package")
+        script = docker_utils.PUBLISH_BUILT_PACKAGES_TEMPLATE.format_map(
+            {
+                "self": builder,
+                "local_channel_subdirs": docker_utils.LOCAL_CHANNEL_SUBDIR_ARGS,
+            }
+        )
+        script = f'build_output="$1"\n{script}'
+    else:
+        build_output = tmp_path
+        ownership_template = docker_utils.RATTLER_BUILD_SCRIPT_TEMPLATE.split(
+            "# Ensure ownership is correct on the host.\n"
+        )[1]
+        script = ownership_template.format_map({"self": builder, "arch": "linux-64"})
+    result = sp.run(
+        ["bash", "-e", "-c", script, "bash", build_output],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        check=False,
+    )
+    assert (result.returncode == 0) == (uid_offset == 0 and gid_offset == 0)
 
 
 def test_docker_platform_tag_suffix_matches_mulled_build_convention(monkeypatch):
@@ -530,7 +563,7 @@ def _rattler_run_command(monkeypatch, tmp_path, container_cache):
     builder.container_staging = "/opt/host-conda-bld"
     builder.container_recipe = "/opt/recipe"
     builder.pkg_dir = tmp_path
-    builder.user_info = {"uid": 1000}
+    builder.user_info = {"uid": 1000, "gid": 1000}
     builder.target_platform = None
     builder.rattler_build_script_template = docker_utils.RATTLER_BUILD_SCRIPT_TEMPLATE
     builder.build_image = False
