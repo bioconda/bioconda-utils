@@ -802,7 +802,7 @@ def test_build_parses_typed_platform_option():
     )
 
     assert context.params["docker"] is True
-    assert context.params["packages"] == ("one", "two")
+    assert tuple(context.params["packages"]) == ("one", "two")
     assert context.params["platform"] == cli.PackageSubdir.LINUX_AARCH64
     assert context.params["n_workers"] == 1
     assert context.params["recipe_folder"] == Path("recipes")
@@ -861,7 +861,7 @@ def test_create_mulled_manifests_parses_conda_platform_option():
         "create-mulled-manifests",
         ["--platform", "linux-aarch64", "--platform", "linux-64"],
     )
-    assert context.params["platform"] == (
+    assert tuple(context.params["platform"]) == (
         cli.PackageSubdir.LINUX_AARCH64,
         cli.PackageSubdir.LINUX_64,
     )
@@ -890,7 +890,7 @@ def test_annotate_build_failures_parses_conda_platform_option():
         "annotate-build-failures",
         ["recipes/samtools", "--platform", "linux-aarch64", "--platform", "osx-64"],
     )
-    assert context.params["platform"] == (
+    assert tuple(context.params["platform"]) == (
         cli.PackageSubdir.LINUX_AARCH64,
         cli.PackageSubdir.OSX_64,
     )
