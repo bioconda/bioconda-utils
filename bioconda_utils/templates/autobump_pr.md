@@ -15,7 +15,7 @@ new_build_bumber: {{r.build_number}}
 
 Info | Link or Description
 -----|--------------------
-Recipe | [`{{r.dir}}`](https://github.com/{{recipe_relurl}}) (click to view/edit other files)
+Recipe | [`{{r.dir}}`](https://github.com{{recipe_relurl}}) (click to view/edit other files)
 {% if r.version_data.values()|unique(attribute='releases_url') -%}
 {% if r.meta.about.summary %}
 Summary | {{ r.meta.about.summary }}
