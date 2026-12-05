@@ -20,6 +20,7 @@ import rattler_build as rb
 from conda.exceptions import UnsatisfiableError
 from conda_build import api
 from conda_build.exceptions import DependencyNeedsBuildingError
+from rattler_build.progress import RichProgressCallback
 
 from bioconda_utils.build_failure import BuildFailureRecord
 from bioconda_utils.rattler.rattler_build_bridge import (
@@ -350,6 +351,7 @@ def build(
                             tool_config,
                             channels=rattler_channels,
                             output_dir=rattler_output_dir,
+                            progress_callback=RichProgressCallback(),
                         )
                         built_package_names.extend(
                             Path(p).name for p in result.packages
