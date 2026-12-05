@@ -33,10 +33,10 @@ def test_command_output_is_logged_in_full(monkeypatch, tmp_path, custom_logger):
             )
             assert "line-4" in result.stdout
         rendered = output.getvalue()
-        assert rendered.count("(COMMAND)") == 2
+        assert rendered.count(sys.executable) == 2
         for i in range(5):
-            assert rendered.count(f"(OUT) line-{i}") == 2
-            assert logfile.read_text().count(f"(OUT) line-{i}") == 2
+            assert rendered.count(f"line-{i}") == 2
+            assert logfile.read_text().count(f"line-{i}") == 2
     finally:
         for handler in root.handlers:
             if handler not in handlers:
@@ -68,6 +68,98 @@ def test_setup_replaces_owned_handlers_and_preserves_external_handlers(
         assert output.getvalue().count("original output") == 1
         assert external_output.getvalue() == "original output\n"
         assert logfile.read_text() == ""
+    finally:
+        for handler in root.handlers:
+            if handler not in handlers:
+                handler.close()
+        root.handlers[:] = handlers
+        root.setLevel(level)
+
+
+def test_console_logs_preserve_long_messages_and_command_output(monkeypatch, tmp_path):
+    """Log messages and command output remain visible, including long lines."""
+    output = StringIO()
+    monkeypatch.setattr(logsetup, "err_console", Console(file=output, width=80))
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    logfile = tmp_path / "detailed.log"
+    try:
+        logsetup.setup_logger(loglevel=logging.DEBUG, logfile=logfile)
+        long_line = "a" * 200
+        long_stdout = "b" * 200
+        root.debug("debug message")
+        root.info("ordinary %s", long_line)
+        root.warning("warning message")
+        root.error("error message")
+        run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys; print('b' * 200); "
+                    "print('diagnostic-' + 'message', file=sys.stderr)"
+                ),
+            ],
+            live=True,
+        )
+        rendered = output.getvalue()
+        for message in (
+            "debug message",
+            "ordinary",
+            long_line,
+            "warning message",
+            "error message",
+            sys.executable,
+            long_stdout,
+            "diagnostic-message",
+        ):
+            assert message in rendered
+        assert "debug message" in logfile.read_text()
+    finally:
+        for handler in root.handlers:
+            if handler not in handlers:
+                handler.close()
+        root.handlers[:] = handlers
+        root.setLevel(level)
+
+
+def test_console_logs_keep_tracebacks(monkeypatch):
+    """Logged exceptions retain their message, type, and failure details."""
+    output = StringIO()
+    monkeypatch.setattr(logsetup, "err_console", Console(file=output, width=80))
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        logsetup.setup_logger()
+        try:
+            raise ValueError("failure detail")
+        except ValueError:
+            root.exception("operation failed")
+        rendered = output.getvalue()
+        assert "operation failed" in rendered
+        assert "ValueError" in rendered
+        assert "failure detail" in rendered
+    finally:
+        for handler in root.handlers:
+            if handler not in handlers:
+                handler.close()
+        root.handlers[:] = handlers
+        root.setLevel(level)
+
+
+def test_long_console_log_with_live_progress(monkeypatch):
+    """Active progress does not truncate or wrap long log messages."""
+    output = StringIO()
+    console = Console(file=output, width=80)
+    monkeypatch.setattr(logsetup, "err_console", console)
+    display = logsetup.ProgressDisplay(console)
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        logsetup.setup_logger()
+        with display.live, display.status("working"):
+            root.info("x" * 200)
+        assert "x" * 200 in output.getvalue()
     finally:
         for handler in root.handlers:
             if handler not in handlers:
