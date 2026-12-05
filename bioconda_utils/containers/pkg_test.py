@@ -58,7 +58,8 @@ def get_test_command(path: Path) -> str:
 
     if tests_imports or tests_commands:
         if tests_commands:
-            tests.append(" && ".join(tests_commands))
+            # Group each command so its shell operators cannot affect adjacent tests.
+            tests.extend(f"{{\n{command}\n}}" for command in tests_commands)
         if tests_imports and "python" in requirements:
             tests.append(
                 " && ".join(f'python -c "import {imp}"' for imp in tests_imports)
