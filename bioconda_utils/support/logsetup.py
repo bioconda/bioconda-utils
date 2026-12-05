@@ -36,26 +36,45 @@ class _ConsoleHandler(RichHandler):
     def emit(self, record: logging.LogRecord) -> None:
         message = self.format(record)
         traceback = None
-        if record.exc_info and record.exc_info != (None, None, None):
+        if (
+            self.console.is_terminal
+            and record.exc_info
+            and record.exc_info != (None, None, None)
+        ):
             exc_type, exc_value, exc_traceback = record.exc_info
             assert exc_type is not None
             assert exc_value is not None
-            traceback = Traceback.from_exception(exc_type, exc_value, exc_traceback)
+            traceback = Traceback.from_exception(
+                exc_type,
+                exc_value,
+                exc_traceback,
+                width=None,
+                code_width=None,
+                word_wrap=True,
+            )
             message = record.getMessage()
             if record.stack_info:
                 message += "\n" + record.stack_info
 
-        rendered = self.render_message(record, message)
-        if record.levelno != logging.INFO:
-            prefix = Text(
-                f"{record.levelname}: ",
-                style=f"logging.level.{record.levelname.lower()}",
+        stream = getattr(record, "bioconda_subprocess_stream", None)
+        if stream in ("OUT", "ERR"):
+            rendered = Text.assemble(
+                ("|", "blue" if stream == "OUT" else "red"),
+                " ",
+                Text.from_ansi(message).plain,
             )
-            rendered = (
-                prefix + rendered
-                if isinstance(rendered, Text)
-                else Group(prefix, rendered)
-            )
+        else:
+            rendered = self.render_message(record, message)
+            if record.levelno != logging.INFO:
+                prefix = Text(
+                    f"{record.levelname}: ",
+                    style=f"logging.level.{record.levelname.lower()}",
+                )
+                rendered = (
+                    prefix + rendered
+                    if isinstance(rendered, Text)
+                    else Group(prefix, rendered)
+                )
         if traceback is not None:
             rendered = Group(rendered, traceback)
         self.console.print(rendered, soft_wrap=True)

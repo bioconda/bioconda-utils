@@ -95,8 +95,10 @@ def test_console_logs_preserve_long_messages_and_command_output(monkeypatch, tmp
             [
                 sys.executable,
                 "-c",
-                "import sys; print('b' * 200); "
-                "print('diagnostic-' + 'message', file=sys.stderr)",
+                (
+                    "import sys; print('b' * 200); "
+                    "print('diagnostic-' + 'message', file=sys.stderr)"
+                ),
             ],
             live=True,
         )

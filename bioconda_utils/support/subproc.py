@@ -203,10 +203,15 @@ def run(
                         output_lines.append(line)
                         if live:
                             if pipe == proc.stdout:
-                                prefix = "OUT"
+                                stream = "OUT"
                             else:
-                                prefix = "ERR"
-                            mylogger.log(loglevel, "(%s) %s", prefix, line)
+                                stream = "ERR"
+                            mylogger.log(
+                                loglevel,
+                                "%s",
+                                line,
+                                extra={"bioconda_subprocess_stream": stream},
+                            )
             except Exception:
                 proc.kill()
                 proc.wait()
