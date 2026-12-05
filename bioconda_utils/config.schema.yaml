@@ -25,3 +25,12 @@ properties:
                 - linux-riscv64
                 - osx-64
                 - osx-arm64
+    autobump_release_urls:
+        type: object
+        description: Release listing URLs keyed by recipe path relative to the recipes directory.
+        additionalProperties:
+            type: array
+            minItems: 1
+            items:
+                type: string
+                pattern: '^https?://[^/?#\s]+[^\s]*$'

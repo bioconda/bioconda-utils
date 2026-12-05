@@ -71,6 +71,9 @@ def normalize_config(config: dict[str, Any], *, base_dir: Path | None = None) ->
         docker_image=config.get("docker_image"),
         conda_build_version=config.get("conda_build_version"),
         setup=config.get("setup") or [],
+        autobump_release_urls={
+            recipe: list(urls) for recipe, urls in config.get("autobump_release_urls", {}).items()
+        },
     )
 
 
