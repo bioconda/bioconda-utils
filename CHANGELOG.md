@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.4.0](https://github.com/bioconda/bioconda-utils/compare/v5.3.1...v5.4.0) (2026-12-05)
+
+
+### Features
+
+* bump deps 12-4-2026 ([#1163](https://github.com/bioconda/bioconda-utils/issues/1163)) ([b37fc2f](https://github.com/bioconda/bioconda-utils/commit/b37fc2f4e30e7a4a543e5e38ddfcdd885af24568))
+
+
+### Bug Fixes
+
+* keep bulk builds running after recipe render failures ([#1154](https://github.com/bioconda/bioconda-utils/issues/1154)) ([223daee](https://github.com/bioconda/bioconda-utils/commit/223daeeeb3d2eb0ea2d932648d70acd2ed1333c5))
+
 ## [5.3.1](https://github.com/bioconda/bioconda-utils/compare/v5.3.0...v5.3.1) (2026-12-03)
 
 
