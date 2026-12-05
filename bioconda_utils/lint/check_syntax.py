@@ -55,6 +55,31 @@ class version_constraints_missing_whitespace(LintCheck):
         return True
 
 
+class invalid_version_operator(LintCheck):
+    """Version constraints must place ``=`` after ``>`` or ``<``.
+
+    Use ``>=`` and ``<=`` for inclusive comparisons.
+    """
+
+    def check_recipe(self, recipe: Recipe) -> None:
+        package = re.compile(r"^[^\s<>=!~\[(]+\s*")
+        invalid_operator = re.compile(r"(?:^|[,|(])\s*=(?:<|>)")
+        version_field = re.compile(r"""(?:^|,)\s*version\s*=\s*(?:'([^']*)'|"([^"]*)"|([^,]+))""")
+        for section in ("build", "host", "run", "run_constrained"):
+            for path, specs in recipe.get_all_section_occurrences(f"requirements/{section}").items():
+                if not isinstance(specs, list):
+                    continue
+                for index, spec in enumerate(specs):
+                    if not isinstance(spec, str):
+                        continue
+                    constraint = package.sub("", spec, count=1)
+                    if constraint.startswith("["):
+                        field = version_field.search(constraint[1:].removesuffix("]"))
+                        constraint = next((value for value in field.groups() if value is not None), "") if field else ""
+                    if invalid_operator.search(constraint):
+                        self.message(section=f"{path}/{index}")
+
+
 class extra_identifiers_not_list(LintCheck):
     """The extra/identifiers section must be a list
 
