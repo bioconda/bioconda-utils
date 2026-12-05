@@ -100,11 +100,11 @@ class MissingBuild(RecipeError):
 
 
 class HasSelector(RecipeError):
-    """Raised when recplacements fail due to ``# [cond]`` line selectors
+    """Raised when replacements fail due to ``# [cond]`` line selectors
     FIXME: This should no longer be an error
     """
 
-    template = "has selector in line %i (replace failed)"
+    template = "%s"
 
 
 class MissingMetaYaml(RecipeError):
@@ -773,7 +773,11 @@ class Recipe:
             if not re_before.search(line):
                 continue
             if re_select.search(line):
-                raise HasSelector(self, line=lineno)
+                raise HasSelector(
+                    self,
+                    message="cannot replace text automatically because of a line selector",
+                    line=lineno + 1,
+                )
             new = re_before.sub(after, line)
             logger.debug("%i - %s", lineno, self.meta_yaml[lineno])
             logger.debug("%i + %s", lineno, new)
