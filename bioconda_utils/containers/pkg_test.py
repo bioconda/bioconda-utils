@@ -218,13 +218,20 @@ def _stage_packaged_test_files(package: Path, directory: Path) -> Path | None:
     """Copy regular files that conda-build packaged for its test directory."""
     from conda_package_streaming.package_streaming import stream_conda_info
 
+    generated = {
+        PurePosixPath(name)
+        for name in (
+            "run_test.sh", "run_test.bat", "run_test.py", "run_test.pl",
+            "run_test.r", "run_test.lua", "test_time_dependencies.json",
+        )
+    }
     test_dir = directory / "test-files"
     for tar, member in stream_conda_info(package):
         member_path = PurePosixPath(member.name)
         if not member.isfile() or not member_path.is_relative_to("info/test"):
             continue
         relative = member_path.relative_to("info/test")
-        if not relative.parts or ".." in relative.parts:
+        if not relative.parts or ".." in relative.parts or relative in generated:
             continue
 
         target = test_dir / relative
@@ -486,8 +493,6 @@ def build_and_test_mulled_image(
     if not involucro_path.exists():
         raise RuntimeError("internal involucro wrapper missing")
 
-    logger.debug(f"mulled-build command: {cmd}")
-
     env = os.environ.copy()
     if base_image is not None:
         env["DEST_BASE_IMAGE"] = base_image
@@ -498,9 +503,12 @@ def build_and_test_mulled_image(
     with tempfile.TemporaryDirectory() as d:
         test_files = _stage_packaged_test_files(path, Path(d))
         if test_files is not None:
+            command = shlex.quote(f"cd /source && {tests}")
+            cmd[cmd.index("--test") + 1] = f"bash -c {command}"
             cmd += ["--test-files", f"{test_files}:/source"]
         cmd += extra_args
         cmd += ["--involucro-path", str(involucro_path)]
+        logger.debug("mulled-build command: %s", cmd)
         p = run(cmd, env=env, cwd=d, live=live_logs, status="Building mulled image...")
 
     return p
