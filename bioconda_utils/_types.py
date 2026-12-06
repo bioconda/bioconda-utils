@@ -201,6 +201,7 @@ class Config:
     docker_image: str | None = None
     conda_build_version: str | None = None
     setup: list[str] = field(default_factory=list)
+    autobump_release_urls: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.channels, list) or not all(

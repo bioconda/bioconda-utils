@@ -626,8 +626,10 @@ class UpdateVersion(Filter, AutoBumpConfigMixin):
         self,
         scanner: Scanner,
         unparsed_file: Path | None = None,
+        release_urls: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         super().__init__(scanner)
+        self.release_urls = release_urls or {}
         #: output file name for unparsed urls
         self.unparsed_urls: list[str] = []
         #: output file name for failed urls
@@ -746,6 +748,8 @@ class UpdateVersion(Filter, AutoBumpConfigMixin):
             if not hoster:
                 self.unparsed_urls += [url]
                 continue
+            if recipe_urls := self.release_urls.get(recipe.reldir.as_posix()):
+                hoster.releases_urls = list(recipe_urls)
             logger.debug("Scanning with %s", hoster.__class__.__name__)
             try:
                 versions = await hoster.get_versions(
