@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import ClassVar
 
@@ -69,6 +70,36 @@ def test_lint(linter, recipe_dirs, mock_repodata, case):
             assert str(msg.check) not in found_postfix
         for msgstr in found_postfix:
             assert msgstr in found
+
+
+
+@pytest.mark.parametrize(
+    ("spec", "invalid"),
+    [
+        ("numpy=>1.16.3", True),
+        ("numpy >=1.16.3, =<2", True),
+        ("numpy >=1.16.3 | =<2", True),
+        ("numpy (=>1.16.3)", True),
+        ("numpy[version='=>1.16.3']", True),
+        ("numpy >=1.16.3,<2", False),
+        ("numpy[version='>=1.16.3,<2']", False),
+        ("numpy[build='value=>1']", False),
+        (None, False),
+        (123, False),
+    ],
+)
+def test_invalid_version_operator(spec, invalid):
+    from bioconda_utils.lint.check_syntax import invalid_version_operator
+    from bioconda_utils.recipe import Recipe
+
+    recipe = Recipe(Path("recipes/example"), Path("recipes")).load_from_string(
+        "package: {name: example, version: '1'}\nbuild: {number: 0}\nrequirements:\n  run:\n"
+        f"    - {json.dumps(spec)}\n"
+    )
+    check = invalid_version_operator(None)
+    check.recipe = recipe
+    check.check_recipe(recipe)
+    assert bool(check.messages) == invalid
 
 
 def test_rattler_lint_message_formatting():
