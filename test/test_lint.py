@@ -92,6 +92,29 @@ def test_rattler_lint_message_formatting():
     )
 
 
+def test_rattler_lint_loads_recipe_from_recipe_path(monkeypatch, tmp_path):
+    from bioconda_utils._types import RATTLER
+
+    recipe_folder = tmp_path / "recipes"
+    recipe_dir = recipe_folder / "onkopus"
+    recipe_dir.mkdir(parents=True)
+    (recipe_dir / "recipe.yaml").write_text("package:\n  name: onkopus\n")
+    monkeypatch.chdir(tmp_path)
+    lint_args = []
+
+    def lintify_meta_yaml(recipe_dict, recipe_dir, recipe_version):
+        lint_args.append((recipe_dict, recipe_dir, recipe_version))
+        return [], []
+
+    monkeypatch.setattr(lint, "lintify_meta_yaml", lintify_meta_yaml)
+    linter = lint.Linter(Config(), Path("recipes"), nocatch=True)
+
+    messages = linter.lint_one_rattler(RecipePath(Path("recipes/onkopus"), RATTLER))
+
+    assert messages == []
+    assert lint_args == [({"package": {"name": "onkopus"}}, "recipes/onkopus", 1)]
+
+
 @pytest.mark.parametrize("mode", ["pass", "fail", "skip"])
 def test_lint_dependency_order_and_transitive_skips(monkeypatch, tmp_path, mode):
     monkeypatch.setattr(lint.LintCheck, "registry", [])

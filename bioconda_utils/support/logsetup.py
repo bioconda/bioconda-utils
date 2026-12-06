@@ -13,8 +13,10 @@ from collections.abc import Collection, Iterable
 from itertools import islice
 from pathlib import Path
 
-from rich.console import Console
+from rich.console import Console, Group
 from rich.logging import RichHandler
+from rich.text import Text
+from rich.traceback import Traceback
 
 from .._types import RecipePath
 from .progress import ProgressDisplay
@@ -31,6 +33,52 @@ progress_display = ProgressDisplay(err_console)
 class _ConsoleHandler(RichHandler):
     """Console handler owned by setup_logger."""
 
+    def emit(self, record: logging.LogRecord) -> None:
+        message = self.format(record)
+        traceback = None
+        if (
+            self.console.is_terminal
+            and record.exc_info
+            and record.exc_info != (None, None, None)
+        ):
+            exc_type, exc_value, exc_traceback = record.exc_info
+            assert exc_type is not None
+            assert exc_value is not None
+            traceback = Traceback.from_exception(
+                exc_type,
+                exc_value,
+                exc_traceback,
+                width=None,
+                code_width=None,
+                word_wrap=True,
+            )
+            message = record.getMessage()
+            if record.stack_info:
+                message += "\n" + record.stack_info
+
+        stream = getattr(record, "bioconda_subprocess_stream", None)
+        if stream in ("OUT", "ERR"):
+            rendered = Text.assemble(
+                ("|", "blue" if stream == "OUT" else "red"),
+                " ",
+                Text.from_ansi(message).plain,
+            )
+        else:
+            rendered = self.render_message(record, message)
+            if record.levelno != logging.INFO:
+                prefix = Text(
+                    f"{record.levelname}: ",
+                    style=f"logging.level.{record.levelname.lower()}",
+                )
+                rendered = (
+                    prefix + rendered
+                    if isinstance(rendered, Text)
+                    else Group(prefix, rendered)
+                )
+        if traceback is not None:
+            rendered = Group(rendered, traceback)
+        self.console.print(rendered, soft_wrap=True)
+
 
 class _FileHandler(logging.FileHandler):
     """File handler owned by setup_logger."""
@@ -42,7 +90,7 @@ def setup_logger(
     logfile: Path | None = None,
     logfile_level: str | int = logging.DEBUG,
 ) -> logging.Logger:
-    """Set up logging for bioconda-utils using Rich on stderr.
+    """Set up concise console logging on stderr and optional detailed file logging.
 
     Args:
       name: Module name for which to get a logger (``__name__``)
@@ -84,10 +132,6 @@ def setup_logger(
         # makes bracketed output disappear and unmatched closing tags raise
         # MarkupError from inside the logging handler.
         markup=False,
-        show_time=True,
-        show_path=False,
-        omit_repeated_times=False,
-        log_time_format="[%H:%M:%S]",
     )
     rich_handler.setLevel(loglevel)
     root_logger.addHandler(rich_handler)

@@ -789,7 +789,7 @@ class Linter:
         if fix:
             logger.warning("Auto fixing not yet implemented for rattler recipes.")
         try:
-            recipe_path: Path = self.recipe_folder / recipe.path / "recipe.yaml"
+            recipe_path: Path = recipe.path / "recipe.yaml"
             with open(recipe_path, "r") as f:
                 recipe_dict: dict[str, Any] = yaml.safe_load(f)
         except yaml.YAMLError:

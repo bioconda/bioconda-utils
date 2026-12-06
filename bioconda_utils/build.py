@@ -20,6 +20,7 @@ import rattler_build as rb
 from conda.exceptions import UnsatisfiableError
 from conda_build import api
 from conda_build.exceptions import DependencyNeedsBuildingError
+from rattler_build.progress import RichProgressCallback
 
 from bioconda_utils.build_failure import BuildFailureRecord
 from bioconda_utils.rattler.rattler_build_bridge import (
@@ -189,31 +190,24 @@ def build(
         pkg_paths = []
 
     if linter:
-        match recipe.build_system:
-            case BuildSystem.RATTLER:
-                logger.warning(
-                    "Linting is currently only implemented for conda-build recipes. Skipping rattler-build recipe: %s",
-                    recipe,
-                )
-            case BuildSystem.CONDA:
-                logger.info("Linting recipe %s", recipe)
-                linter.clear_messages()
-                if linter.lint([recipe]):
-                    # One log record per finding instead of a single record
-                    # holding the whole report: each message stays attributable
-                    # and greppable, and the logger adds its own level and
-                    # timestamp per finding. The severity prefix inside the
-                    # message is the check's own severity, which is not always
-                    # ERROR (only ERROR-or-worse fails the build).
-                    for msg in linter.get_messages():
-                        logger.error("%s", msg.get_report_message())
-                    logger.error(
-                        "The recipe %s failed linting. See "
-                        "https://bioconda.github.io/contributor/linting.html for details.",
-                        recipe,
-                    )
-                    return BuildResult(False, None)
-                logger.info("Lint checks passed")
+        logger.info("Linting recipe %s", recipe)
+        linter.clear_messages()
+        if linter.lint([recipe]):
+            # One log record per finding instead of a single record
+            # holding the whole report: each message stays attributable
+            # and greppable, and the logger adds its own level and
+            # timestamp per finding. The severity prefix inside the
+            # message is the check's own severity, which is not always
+            # ERROR (only ERROR-or-worse fails the build).
+            for msg in linter.get_messages():
+                logger.error("%s", msg.get_report_message())
+            logger.error(
+                "The recipe %s failed linting. See "
+                "https://bioconda.github.io/contributor/linting.html for details.",
+                recipe,
+            )
+            return BuildResult(False, None)
+        logger.info("Lint checks passed")
 
     # Copy env allowing only whitelisted vars
     whitelisted_env = {
@@ -358,6 +352,7 @@ def build(
                             tool_config,
                             channels=rattler_channels,
                             output_dir=rattler_output_dir,
+                            progress_callback=RichProgressCallback(),
                         )
                         built_package_names.extend(
                             Path(p).name for p in result.packages
