@@ -6,10 +6,11 @@ import json
 import logging
 import os
 import shlex
+import shutil
 import subprocess as sp
 import tempfile
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .._types import (
     MULLED_LOCAL_NAMESPACE,
@@ -213,6 +214,35 @@ def _generate_explicit_spec(
         return None
 
 
+def _stage_packaged_test_files(package: Path, directory: Path) -> Path | None:
+    """Copy regular files that conda-build packaged for its test directory."""
+    from conda_package_streaming.package_streaming import stream_conda_info
+
+    generated = {
+        PurePosixPath(name)
+        for name in (
+            "run_test.sh", "run_test.bat", "run_test.py", "run_test.pl",
+            "run_test.r", "run_test.lua", "test_time_dependencies.json",
+        )
+    }
+    test_dir = directory / "test-files"
+    for tar, member in stream_conda_info(package):
+        member_path = PurePosixPath(member.name)
+        if not member.isfile() or not member_path.is_relative_to("info/test"):
+            continue
+        relative = member_path.relative_to("info/test")
+        if not relative.parts or ".." in relative.parts or relative in generated:
+            continue
+
+        target = test_dir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tar.extractfile(member) as source, target.open("wb") as output:
+            shutil.copyfileobj(source, output)
+        target.chmod(member.mode & 0o777)
+
+    return test_dir if test_dir.is_dir() else None
+
+
 def _test_with_explicit_spec(
     spec_path: Path,
     tests: str,
@@ -220,6 +250,7 @@ def _test_with_explicit_spec(
     conda_image: str,
     conda_bld_dir: Path,
     live_logs: bool,
+    test_files: Path | None = None,
 ) -> sp.CompletedProcess:
     """Run mulled test using a pre-solved explicit spec file.
 
@@ -237,6 +268,8 @@ def _test_with_explicit_spec(
         Path to local conda-bld directory (needed for file:// URLs)
     live_logs : bool
         Enable live log output
+    test_files : Path or None
+        Directory containing packaged test files.
     """
     # Build a test script that:
     # 1. Creates env from explicit spec
@@ -279,6 +312,9 @@ fi
             "-v",
             f"{conda_bld_dir}:{conda_bld_dir}:ro",
         ]
+
+        if test_files is not None:
+            cmd += ["-v", f"{test_files}:/source", "-w", "/source"]
 
         env_args = []
         if base_image is not None:
@@ -380,6 +416,7 @@ def test_package_in_temporary_container(
             conda_image,
             conda_bld_dir,
             live_logs,
+            _stage_packaged_test_files(path, Path(tmpdir)),
         )
 
 
@@ -447,7 +484,7 @@ def build_and_test_mulled_image(
     if target_platform:
         cmd += ["--target-platform", target_platform]
     cmd += channel_args
-    cmd += shlex.split(mulled_args)
+    extra_args = shlex.split(mulled_args)
 
     # galaxy-lib always downloads involucro, unless it's in cwd or its path is explicitly given.
     # We inject a POSTINSTALL to the involucro command with a small wrapper to
@@ -455,9 +492,6 @@ def build_and_test_mulled_image(
     involucro_path = Path(__file__).parents[1] / "involucro"
     if not involucro_path.exists():
         raise RuntimeError("internal involucro wrapper missing")
-    cmd += ["--involucro-path", str(involucro_path)]
-
-    logger.debug(f"mulled-build command: {cmd}")
 
     env = os.environ.copy()
     if base_image is not None:
@@ -467,6 +501,14 @@ def build_and_test_mulled_image(
     else:
         env["CONDA_IMAGE"] = conda_image
     with tempfile.TemporaryDirectory() as d:
+        test_files = _stage_packaged_test_files(path, Path(d))
+        if test_files is not None:
+            command = shlex.quote(f"cd /source && {tests}")
+            cmd[cmd.index("--test") + 1] = f"bash -c {command}"
+            cmd += ["--test-files", f"{test_files}:/source"]
+        cmd += extra_args
+        cmd += ["--involucro-path", str(involucro_path)]
+        logger.debug("mulled-build command: %s", cmd)
         p = run(cmd, env=env, cwd=d, live=live_logs, status="Building mulled image...")
 
     return p
