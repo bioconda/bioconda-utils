@@ -41,7 +41,7 @@ include-package-data = true
 bioconda_utils = [
     "bioconda_utils-requirements.txt",
     "bioconda_utils-requirements-docs.txt",
-    "bioconda_utils-conda_build_config.yaml",
+    "conda_build_config.yaml",
     "config.schema.yaml",
     "templates/*",
     "templates/css/*",

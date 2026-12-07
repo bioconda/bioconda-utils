@@ -36,7 +36,28 @@ def test_command_output_is_logged_in_full(monkeypatch, tmp_path, custom_logger):
         assert rendered.count(sys.executable) == 2
         for i in range(5):
             assert rendered.count(f"line-{i}") == 2
+            assert rendered.count(f"│ line-{i}") == 2
             assert logfile.read_text().count(f"line-{i}") == 2
+    finally:
+        for handler in root.handlers:
+            if handler not in handlers:
+                handler.close()
+        root.handlers[:] = handlers
+        root.setLevel(level)
+
+
+def test_multiline_command_output_has_a_prefix_on_every_line(monkeypatch):
+    output = StringIO()
+    monkeypatch.setattr(logsetup, "err_console", Console(file=output, width=120))
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        logsetup.setup_logger()
+        root.info(
+            "first line\nsecond line",
+            extra={"bioconda_subprocess_stream": "OUT"},
+        )
+        assert "│ first line\n│ second line" in output.getvalue()
     finally:
         for handler in root.handlers:
             if handler not in handlers:

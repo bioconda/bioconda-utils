@@ -50,6 +50,7 @@ r_base:
 #   - 1.22.*
 #   - 1.22.*
 
+# superflous, we configure the channels via the command line
 channel_sources:
   - conda-forge,bioconda
 

@@ -201,7 +201,7 @@ def load_conda_build_config(
 
     pinnings = env_root() / "conda_build_config.yaml"
     # set path to pinnings from conda forge package
-    packaged_config = files("bioconda_utils") / "bioconda_utils-conda_build_config.yaml"
+    packaged_config = files("bioconda_utils") / "conda_build_config.yaml"
     config.exclusive_config_files = [
         str(pinnings),
         str(packaged_config),
@@ -213,7 +213,7 @@ def load_conda_build_config(
                 f"conda-build configuration file does not exist: {config_file}\n"
                 f"Expected the pinnings at {pinnings} (installed by the "
                 "conda-forge-pinning package) and the packaged "
-                "bioconda_utils-conda_build_config.yaml. Variant files passed via "
+                "bioconda_utils/conda_build_config.yaml. Variant files passed via "
                 "variant_config_files must exist as given."
             )
     if subdir is not None and config.subdir != subdir:

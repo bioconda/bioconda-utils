@@ -214,8 +214,8 @@ for local_channel in '/opt/conda/conda-bld' '{self.container_staging}'; do
 done
 
 # The actual building...
-# we explicitly point to the meta.yaml, in order to keep
-# conda-build from building all subdirectories
+# we explicitly point to the recipe.yaml, in order to keep
+# rattler-build from building all subdirectories
 rattler-build build -c file://{self.container_staging} {self.rattler_build_args} --recipe {self.container_recipe}/recipe.yaml --output-dir {self.container_staging} 2>&1
 
 # copy all built packages to the staging area
@@ -628,14 +628,18 @@ class RecipeBuilder:
 
                 for i, variant in enumerate(global_variants):
                     if variant.exists():
-                        variant_dir = build_dir / "variants"
+                        variant_dir = build_dir / "variants" / f"variant_{i}"
                         variant_dir.mkdir(exist_ok=True)
                         variant_dir.chmod(0o755)
-                        name = f"variant_{i}.yaml"
+                        name = "conda_build_config.yaml"
                         staged_variant = variant_dir / name
                         shutil.copyfile(variant, staged_variant)
                         staged_variant.chmod(0o644)
-                        container_variant = Path("/opt/bioconda-build-variants") / name
+                        container_variant = (
+                            Path("/opt/bioconda-build-variants")
+                            / variant_dir.name
+                            / name
+                        )
                         build_args_list.append(
                             f"--variant-config {quote(container_variant.as_posix())}"
                         )

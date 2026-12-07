@@ -58,11 +58,11 @@ class _ConsoleHandler(RichHandler):
 
         stream = getattr(record, "bioconda_subprocess_stream", None)
         if stream in ("OUT", "ERR"):
-            rendered = Text.assemble(
-                ("|", "blue" if stream == "OUT" else "red"),
-                " ",
-                Text.from_ansi(message).plain,
-            )
+            rendered = Text()
+            lines = Text.from_ansi(message).plain.splitlines(keepends=True) or [""]
+            for line in lines:
+                rendered.append("│", style="blue" if stream == "OUT" else "red")
+                rendered.append(" " + line)
         else:
             rendered = self.render_message(record, message)
             if record.levelno != logging.INFO:

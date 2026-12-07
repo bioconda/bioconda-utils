@@ -6,6 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
+from bioconda_utils.support.env import env_root
 import conda_build.config as cb_config
 import conda_build.metadata as cb_metadata
 import rattler_build as rb
@@ -60,11 +61,15 @@ def get_rattler_build_global_variants_paths() -> list[Path]:
     bioconda_utils_bin = shutil.which("bioconda-utils")
     if bioconda_utils_bin is None:
         raise FileNotFoundError("Unable to find bioconda-utils on PATH")
-    env_root = Path(bioconda_utils_bin).parents[1]
+    bioconda_variants = (
+        Path(__file__).resolve().parent.parent / "conda_build_config.yaml"
+    )
+    assert bioconda_variants.exists(), (
+        f"Expected bioconda variants file at {bioconda_variants}"
+    )
     return [
-        Path(env_root) / "bioconda_utils-conda_build_config.yaml",
-        Path(__file__).resolve().parent.parent
-        / "bioconda_utils-conda_build_config.yaml",
+        env_root() / "conda_build_config.yaml",
+        bioconda_variants,
     ]
 
 
