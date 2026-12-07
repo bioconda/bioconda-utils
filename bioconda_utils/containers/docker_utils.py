@@ -206,26 +206,17 @@ set -eo pipefail
 # a linux-64/linux-aarch64 and noarch directory within that directory, so we
 # make sure it exists before adding the channel.
 # Also ensure conda-build's local channel directory exists the same way.
-for local_channel in '/opt/conda/conda-bld' '{self.container_staging}'; do
-  mkdir -p "${{local_channel}}"/linux-64
-  mkdir -p "${{local_channel}}"/linux-aarch64
-  mkdir -p "${{local_channel}}"/noarch
-  conda index "${{local_channel}}"
-done
+mkdir -p "{self.container_staging}"/linux-64
+mkdir -p "{self.container_staging}"/linux-aarch64
+mkdir -p "{self.container_staging}"/noarch
+conda index "{self.container_staging}"
 
 # The actual building...
 # we explicitly point to the recipe.yaml, in order to keep
 # rattler-build from building all subdirectories
-rattler-build build -c file://{self.container_staging} {self.rattler_build_args} --recipe {self.container_recipe}/recipe.yaml --output-dir {self.container_staging} 2>&1
+rattler-build build {self.rattler_build_args} --recipe {self.container_recipe}/recipe.yaml --output-dir "{self.container_staging}" 2>&1
 
-# copy all built packages to the staging area
-find /opt/conda/conda-bld \
-  -name src_cache -prune -o \
-  -type f \( -name '*.tar.bz2' -o -name '*.conda' \) -print0 |
-  xargs -0 -- cp -t '{self.container_staging}/{arch}' --
-#While technically better, this is slower and more prone to breaking
-#cp `conda-build {self.conda_build_args} {self.container_recipe}/meta.yaml --output | grep -e '\.tar\.bz2$' -e '\.conda$')` {self.container_staging}/{arch}
-conda index {self.container_staging}
+conda index "{self.container_staging}"
 """
 
 # ----------------------------------------------------------------------------
