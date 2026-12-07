@@ -604,7 +604,7 @@ def should_skip_platform(
             if platform not in additional_platforms:
                 return False
             global_variants = load_rattler_build_global_variants(
-                rb.PlatformConfig(target_platform=str(platform))
+                rb.PlatformConfig(platform)
             )
             rendered_variants = render_rattler_recipe(recipe.path, global_variants)
             for variant in rendered_variants:
@@ -690,7 +690,7 @@ def build_recipes(
     RepoData.register_config(config)
     blacklist = Skiplist(config, recipe_folder)
     global_variants: rb.VariantConfig = load_rattler_build_global_variants(
-        rb.PlatformConfig(target_platform.to_subdir() if target_platform else None)
+        target_platform.to_subdir() if target_platform else None
     )
     # TODO (rb): make platform_config and render_config customisable
     platform_config: rb.PlatformConfig = rb.PlatformConfig(

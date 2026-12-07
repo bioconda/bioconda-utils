@@ -117,10 +117,14 @@ def render_rattler_recipe_to_dicts(
 
 
 def load_rattler_build_global_variants(
-    platform: rb.PlatformConfig,
+    platform: PackageSubdir | None,
 ) -> rb.VariantConfig:
     """Load the global rattler-build variant configuration."""
-    jinja_config = rb.JinjaConfig(platform=platform)
+    jinja_config = rb.JinjaConfig(
+        platform=rb.PlatformConfig(
+            target_platform=str(platform) if platform is not None else None
+        )
+    )
     paths: list[Path] = get_rattler_build_global_variants_paths()
 
     global_variants = rb.VariantConfig()
