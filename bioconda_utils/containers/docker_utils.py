@@ -626,11 +626,15 @@ class RecipeBuilder:
                 build_args_list = [rattler_args]
                 global_variants = get_rattler_build_global_variants_paths()
 
+                variant_dir = build_dir / "variants"
+                variant_dir.mkdir(exist_ok=True, parents=True)
+                variant_dir.chmod(0o755)
+
                 for i, variant in enumerate(global_variants):
                     if variant.exists():
-                        variant_dir = build_dir / "variants" / f"variant_{i}"
-                        variant_dir.mkdir(exist_ok=True, parents=True)
-                        variant_dir.chmod(0o755)
+                        variant_subdir = variant_dir / f"variant_{i}"
+                        variant_subdir.mkdir(exist_ok=True)
+                        variant_subdir.chmod(0o755)
                         name = "conda_build_config.yaml"
                         staged_variant = variant_dir / name
                         shutil.copyfile(variant, staged_variant)
