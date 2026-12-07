@@ -343,6 +343,7 @@ def build(
                                 for variant in variants
                                 for item in ("--variant-config", str(variant))
                             ]
+                            + ["--output-dir", rattler_output_dir]
                         )
                         run(
                             cmd,
