@@ -17,43 +17,6 @@ from ..conda.repodata import PackageSubdir, RepoData
 from ..support.caching import get_cache_root
 
 
-def _filter_config(config_path: Path, platform: PackageSubdir | None) -> str:
-    """
-    Filter a conda-build configuration file for the native platform.
-
-    Removes conda-build platform selector lines that are not supported by
-    rattler-build and returns the remaining configuration as a string.
-
-    Args:
-        config_path: Path to the config yaml file.
-        platform: optional conda package subdir (e.g., ``linux-64``). If ``None``,
-            the native platform will be used.
-
-    Returns:
-        Filtered config as string.
-    """
-
-    platform = platform or RepoData.native_subdir()
-    os_label = subdir_to_oslabel(platform)
-    arch: str = platform.removeprefix(f"{os_label}-")
-    config = cb_config.Config()
-    # These setters warn because overriding the build platform is unusual.
-    # Native selector filtering needs no override.
-    if config.platform != os_label:
-        config.platform = os_label
-    if str(config.arch) != arch:
-        config.arch = arch
-    namespace = cb_metadata.get_selectors(config)
-
-    with open(config_path, "r") as f:
-        raw = f.read()
-
-    filtered: str = cb_metadata.select_lines(
-        text=raw, namespace=namespace, variants_in_place=False
-    )
-    return filtered
-
-
 def get_rattler_build_global_variants_paths() -> list[Path]:
     """
     Return candidate paths for the global rattler-build variants file.
