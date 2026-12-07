@@ -341,7 +341,6 @@ def build(
                                 for item in ("--variant-config", str(variant))
                             ]
                         )
-                        import subprocess as sp
                         run(
                             cmd,
                             live=live_logs,

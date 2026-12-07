@@ -629,7 +629,7 @@ class RecipeBuilder:
                 for i, variant in enumerate(global_variants):
                     if variant.exists():
                         variant_dir = build_dir / "variants" / f"variant_{i}"
-                        variant_dir.mkdir(exist_ok=True)
+                        variant_dir.mkdir(exist_ok=True, parents=True)
                         variant_dir.chmod(0o755)
                         name = "conda_build_config.yaml"
                         staged_variant = variant_dir / name
