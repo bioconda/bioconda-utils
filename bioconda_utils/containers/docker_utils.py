@@ -636,12 +636,12 @@ class RecipeBuilder:
                         variant_subdir.mkdir(exist_ok=True)
                         variant_subdir.chmod(0o755)
                         name = "conda_build_config.yaml"
-                        staged_variant = variant_dir / name
+                        staged_variant = variant_subdir / name
                         shutil.copyfile(variant, staged_variant)
                         staged_variant.chmod(0o644)
                         container_variant = (
                             Path("/opt/bioconda-build-variants")
-                            / variant_dir.name
+                            / variant_subdir.name
                             / name
                         )
                         build_args_list.append(

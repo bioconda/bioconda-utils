@@ -169,7 +169,7 @@ def load_rattler_build_global_variants(
     if not filtered_yaml:
         path_str: str = ", ".join([str(p) for p in paths])
         raise FileNotFoundError(
-            f"Failed to load bioconda_utils-variants.yaml from any of these paths: {path_str}"
+            f"Failed to load variants from any of these paths: {path_str}"
         )
     else:
         global_variants: rb.VariantConfig = rb.VariantConfig.from_yaml(filtered_yaml)
