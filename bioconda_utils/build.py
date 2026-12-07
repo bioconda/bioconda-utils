@@ -323,7 +323,10 @@ def build(
                         cmd += [str(recipe.path / "meta.yaml")]
                         run(cmd, live=live_logs, status="Building recipe...")
                 case BuildSystem.RATTLER:
-                    rattler_build_cmd = [bin_for("rattler-build"), "build"] # , "--log-style", "simple"]
+                    rattler_build_cmd = [
+                        bin_for("rattler-build"),
+                        "build",
+                    ]  # , "--log-style", "simple"]
 
                     variants = get_rattler_build_global_variants_paths()
 
