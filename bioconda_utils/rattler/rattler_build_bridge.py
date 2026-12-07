@@ -159,21 +159,12 @@ def load_rattler_build_global_variants(
     """Load the global rattler-build variant configuration."""
     paths: list[Path] = get_rattler_build_global_variants_paths()
 
-    filtered_yaml: str = ""
+    global_variants = rb.VariantConfig()
 
-    for p in paths:
-        if p.exists():
-            filtered_yaml = _filter_config(p, platform)
-            break
+    for path in paths:
+        global_variants.merge(rb.VariantConfig.from_conda_build_config(path))
 
-    if not filtered_yaml:
-        path_str: str = ", ".join([str(p) for p in paths])
-        raise FileNotFoundError(
-            f"Failed to load variants from any of these paths: {path_str}"
-        )
-    else:
-        global_variants: rb.VariantConfig = rb.VariantConfig.from_yaml(filtered_yaml)
-        return global_variants
+    return global_variants
 
 
 def get_rattler_cache_dir_path() -> Path:

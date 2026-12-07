@@ -350,38 +350,6 @@ def build(
                             status="Building recipe...",
                         )
 
-                    # # Convert domain values once for py-rattler-build's string API.
-                    # rattler_channels = [str(channel) for channel in channels]
-                    # recipe_file: Path = recipe.path / "recipe.yaml"
-                    # local_variants_path: Path = recipe.path / "variants.yaml"
-
-                    # recipe_s0 = rb.Stage0Recipe.from_file(recipe_file)
-
-                    # # merging variants
-                    # variants: rb.VariantConfig = global_variants
-
-                    # if local_variants_path.exists():
-                    #     local_variants = rb.VariantConfig.from_file(local_variants_path)
-                    #     variants = global_variants.merge(local_variants)
-
-                    # # rendering recipe
-                    # rendered_variants = recipe_s0.render(variants, render_config)
-
-                    # built_package_names = []
-                    # with RichProgressCallback(show_logs=True) as callback:
-                    #     for variant in rendered_variants:
-                    #         # py-rattler-build streams its own progress to the
-                    #         # terminal, so no spinner is wrapped around it here.
-                    #         result = variant.run_build(
-                    #             tool_config,
-                    #             channels=rattler_channels,
-                    #             output_dir=rattler_output_dir,
-                    #             progress_callback=callback,
-                    #         )
-                    #         built_package_names.extend(
-                    #             Path(p).name for p in result.packages
-                    #         )
-
         logger.info(
             "BUILD SUCCESS %s",
             " ".join(
