@@ -116,7 +116,7 @@ def load_meta_and_recipe_fast(
             # so we don't have to reload it constantly?
             # as far as I know we have to reload it, otherwise the parallelisation calls pickle on it
             global_variants: rb.VariantConfig = load_rattler_build_global_variants(
-                platform
+                rb.PlatformConfig(target_platform=platform)
             )
             rattler_dicts = render_rattler_recipe_to_dicts(recipe.path, global_variants)
             return QueryableV1Recipe(path=recipe, recipe=rattler_dicts)

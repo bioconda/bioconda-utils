@@ -117,15 +117,18 @@ def render_rattler_recipe_to_dicts(
 
 
 def load_rattler_build_global_variants(
-    platform: PackageSubdir | None,
+    platform: rb.PlatformConfig,
 ) -> rb.VariantConfig:
     """Load the global rattler-build variant configuration."""
+    jinja_config = rb.JinjaConfig(platform=platform)
     paths: list[Path] = get_rattler_build_global_variants_paths()
 
     global_variants = rb.VariantConfig()
 
     for path in paths:
-        global_variants.merge(rb.VariantConfig.from_conda_build_config(path))
+        global_variants.merge(
+            rb.VariantConfig.from_conda_build_config(path, jinja_config=jinja_config)
+        )
 
     return global_variants
 
