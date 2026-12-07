@@ -131,3 +131,67 @@ def test_pkg_test_temporary_container(build_pkg):
         res = pkg_test.test_package_in_temporary_container(pkg)
         assert res is not None
         assert res.returncode == 0
+
+
+@pytest.mark.parametrize("extension", [".tar.bz2", ".conda"])
+@pytest.mark.parametrize("metadata_test", [False, True])
+def test_recipe_scripts_are_run_from_files(tmp_path, extension, metadata_test):
+    import os
+    import shlex
+    import subprocess
+
+    from conda_package_handling.api import create
+
+    from bioconda_utils.containers.pkg_test import get_test_command
+
+    recipe = tmp_path / "info" / "recipe"
+    recipe.mkdir(parents=True)
+    meta = "package: {name: harmless, version: '1'}\nrequirements: {run: [python]}\n"
+    if metadata_test:
+        meta += "test: {imports: [pathlib], commands: ['echo from-metadata']}\n"
+    (recipe / "meta.yaml").write_text(meta)
+    for name, source in {
+        "run_test.sh": 'test "${0##*/}" = run_test.sh\nread -r input || true\necho from-shell\n',
+        "run_test.py": "assert __file__.endswith('run_test.py')\nprint('from-python')\n",
+        "run_test.pl": "print qq(from-perl\\n);\n",
+        "run_test.r": "from-r\n",
+        "run_test.lua": "from-lua\n",
+    }.items():
+        (recipe / name).write_text(source)
+    archive = "harmless-1-0" + extension
+    create(
+        str(tmp_path),
+        [p.relative_to(tmp_path).as_posix() for p in recipe.iterdir()],
+        archive,
+        out_folder=str(tmp_path),
+    )
+    shell = shlex.split(get_test_command(tmp_path / archive))[2]
+    shell = shell.removeprefix(
+        "/usr/local/env-execute true && . /usr/local/env-activate.sh && "
+    )
+
+    # R and Lua are not required for the test suite. Their substitutes verify
+    # that each interpreter receives a file path containing the expected bytes.
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    for executable, name in [("Rscript", "run_test.r"), ("lua", "run_test.lua")]:
+        fixture = binaries / executable
+        fixture.write_text(f'#!/bin/sh\ntest "${{1##*/}}" = {name} && cat "$1"\n')
+        fixture.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        capture_output=True,
+        text=True,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        env={
+            **os.environ,
+            "PATH": f"{binaries}:{os.environ['PATH']}",
+            "TMPDIR": str(tmp_path),
+        },
+    )
+    assert sorted(result.stdout.splitlines()) == sorted(
+        ["from-shell", "from-python", "from-perl", "from-r", "from-lua"]
+        + (["from-metadata"] if metadata_test else [])
+    )
+    assert not list(tmp_path.glob("tmp.*"))
