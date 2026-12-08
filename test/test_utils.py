@@ -1111,7 +1111,6 @@ def test_build_continues_after_recipe_render_error(monkeypatch, tmp_path, caplog
     monkeypatch.setattr(
         build.graph, "parallel_iter", lambda func, items, _description: map(func, items)
     )
-    monkeypatch.setattr(RepoData, "get_package_data", Mock(return_value=[]))
     caplog.set_level(logging.INFO, logger=build.__name__)
 
     assert not build.build_recipes(
