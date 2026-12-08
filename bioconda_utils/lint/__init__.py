@@ -82,6 +82,7 @@ Module Autodocs
    :toctree:
 
    check_build_help
+   check_build_string
    check_completeness
    check_deprecation
    check_noarch

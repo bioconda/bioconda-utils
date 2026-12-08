@@ -6,7 +6,6 @@ import base64
 import json
 import logging
 import os
-import re
 import shutil
 import tempfile
 import uuid
@@ -22,6 +21,7 @@ from .._types import (
     docker_platform_staging_suffix,
     normalize_container_platform,
 )
+from ..build_string import UnsupportedBuildString, parse_build_string
 from ..support.subproc import run
 from . import oci
 
@@ -70,10 +70,7 @@ def platform_ref(canonical_ref: str, platform: ContainerPlatform) -> str:
     return f"{image_ref}:{tag}-{docker_platform_staging_suffix(platform)}"
 
 
-_BUILD_STRING_RE = re.compile(r"^(?:(.*?)h[0-9a-f]{7})?_?(\d+)$")
-
-
-def _extract_variant_prefix(build_string: str) -> str:
+def _extract_variant_prefix(build_string: str) -> str | None:
     """Extract the platform-independent variant prefix from a conda build string.
 
     Conda build strings have the form ``<variant_prefix>?<hash>_<build_number>``.
@@ -81,17 +78,23 @@ def _extract_variant_prefix(build_string: str) -> str:
     before the hash is a variant prefix such as ``py310`` or ``r44``; it is
     empty for packages with no variant matrix.
 
+    Returns ``None`` when the build string does not follow a form that can be
+    grouped safely.  Callers must not silently treat that as an empty prefix.
+
     >>> _extract_variant_prefix("h9dcdb79_1")
     ''
     >>> _extract_variant_prefix("py310h8fb3dee_0")
     'py310'
     >>> _extract_variant_prefix("0")
     ''
+    >>> _extract_variant_prefix("2_linux_64") is None
+    True
     """
-    m = _BUILD_STRING_RE.match(build_string)
-    if m and m.group(1):
-        return m.group(1)
-    return ""
+    try:
+        variant_prefix, _ = parse_build_string(build_string)
+    except UnsupportedBuildString:
+        return None
+    return variant_prefix
 
 
 def multiarch_ref(canonical_ref: str) -> str:
@@ -100,6 +103,10 @@ def multiarch_ref(canonical_ref: str) -> str:
     Strips the conda build hash from the tag, preserving version and any
     variant prefix (e.g. ``py310``). The result is the tag under which a
     multi-architecture OCI index should be published.
+
+    Raises :class:`UnsupportedBuildString` rather than treating an unparseable
+    build string as having no variant, because that could group unrelated
+    builds under one tag.
 
     >>> multiarch_ref("quay.io/biocontainers/samtools:1.24--h9dcdb79_1")
     'quay.io/biocontainers/samtools:1.24'
@@ -115,6 +122,11 @@ def multiarch_ref(canonical_ref: str) -> str:
     if not version_sep:
         return canonical_ref
     variant_prefix = _extract_variant_prefix(build_string)
+    if variant_prefix is None:
+        raise UnsupportedBuildString(
+            f"Cannot derive a shared multi-arch tag from {canonical_ref}: "
+            f"unsupported build string {build_string!r}"
+        )
     if variant_prefix:
         return f"{repository}:{version}--{variant_prefix}"
     return f"{repository}:{version}"
@@ -462,6 +474,9 @@ def reconcile_manifests(
     Variant matrices are handled correctly because different variants (e.g.
     ``py310`` vs ``py312``) produce different multi-arch refs.
 
+    Records whose build strings cannot be parsed safely still get their exact
+    per-build index, but no shared multi-arch tag is created for them.
+
     Returns ``(n_changed, n_total)`` for logging/progress reporting.
     """
     records = list(records)
@@ -477,7 +492,15 @@ def reconcile_manifests(
     # each group that isn't already covered by an exact canonical ref.
     multiarch_groups: dict[str, list[MulledImageRecord]] = {}
     for record in records:
-        ref = multiarch_ref(record.canonical_ref)
+        try:
+            ref = multiarch_ref(record.canonical_ref)
+        except UnsupportedBuildString as exc:
+            logger.warning(
+                "Skipping shared multi-arch tag for %s: %s",
+                record.canonical_ref,
+                exc,
+            )
+            continue
         if ref != record.canonical_ref:
             multiarch_groups.setdefault(ref, []).append(record)
     for ref in sorted(multiarch_groups):

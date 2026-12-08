@@ -654,6 +654,12 @@ def test_container_cache_uses_shared_root(monkeypatch, tmp_path, explicit_cache)
     assert f"{root / 'containers/rattler'}:/opt/rattler/cache" in cmd
 
 
+def test_mulled_upload_rejects_nonstandard_build_string():
+    image = PkgBuildRef(name="sra-tools", version="3.4.1", build_string="2_linux_64")
+    with pytest.raises(ValueError, match="Unsupported build string"):
+        upload.mulled_upload(image, BIOCONTAINERS, ContainerPlatform.LINUX_AMD64)
+
+
 def test_mulled_upload_passes_target_platform(monkeypatch):
     commands = []
     monkeypatch.setenv("QUAY_LOGIN", "user:token")

@@ -15,6 +15,7 @@ from .._types import (
     local_mulled_image_ref,
     native_container_platform,
 )
+from ..build_string import parse_build_string
 from ..support.subproc import run
 from . import oci
 from .container_manifests import (
@@ -103,6 +104,7 @@ def mulled_upload(
     Returns:
       A manifest publication record for the image uploaded to quay.io.
     """
+    parse_build_string(image.build_string)
     target_platform = target_platform or native_container_platform()
     canonical_ref = (
         f"quay.io/{quay_target}/{image.name}:{image.version}--{image.build_string}"

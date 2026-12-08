@@ -23,6 +23,7 @@ from conda_build.exceptions import DependencyNeedsBuildingError
 from rattler_build.progress import RichProgressCallback
 
 from bioconda_utils.build_failure import BuildFailureRecord
+from bioconda_utils.build_string import UnsupportedBuildString, parse_build_string
 from bioconda_utils.rattler.rattler_build_bridge import (
     get_rattler_cache_dir_path,
     load_rattler_build_global_variants,
@@ -90,6 +91,34 @@ def mulled_image_metadata(
         pkg_ref=pkg_ref,
         target_platform=target_platform or native_container_platform(),
     )
+
+
+def _validate_manifest_build_strings(
+    recipe: RecipePath, pkg_paths: Sequence[Path]
+) -> bool:
+    """Reject package builds whose tags cannot be grouped into manifests.
+
+    The shared multi-arch tag is derived from the build string, so a custom
+    string can silently collapse unrelated variants or lose the possibility of
+    a shared tag entirely.  Validate before building/uploading images so a bad
+    recipe fails with a clear error instead of publishing an orphan tag.
+    """
+    valid = True
+    for pkg_path in pkg_paths:
+        pkg_ref = pkg_test.get_image_name(pkg_path)
+        try:
+            parse_build_string(pkg_ref.build_string)
+        except UnsupportedBuildString as exc:
+            logger.error(
+                "BUILD ERROR: %s cannot be published as a mulled image: %s. "
+                "Use the standard build-string form "
+                "'<variant_prefix>h<7 hex>_<build_number>' and remove custom "
+                "build/string overrides.",
+                recipe,
+                exc,
+            )
+            valid = False
+    return valid
 
 
 def conda_build_purge() -> None:
@@ -188,6 +217,9 @@ def build(
 
     if pkg_paths is None:
         pkg_paths = []
+
+    if mulled_upload_target and not _validate_manifest_build_strings(recipe, pkg_paths):
+        return BuildResult(False, None)
 
     if linter:
         logger.info("Linting recipe %s", recipe)
