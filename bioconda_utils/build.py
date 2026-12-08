@@ -604,7 +604,7 @@ def should_skip_platform(
             if platform not in additional_platforms:
                 return False
             global_variants = load_rattler_build_global_variants(
-                rb.PlatformConfig(platform)
+                rb.PlatformConfig(target_platform=str(platform))
             )
             rendered_variants = render_rattler_recipe(recipe.path, global_variants)
             for variant in rendered_variants:
