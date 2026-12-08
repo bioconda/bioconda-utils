@@ -6,7 +6,7 @@ import re
 
 from ..build_string import STANDARD_BUILD_STRING_RE
 from ..recipe import Recipe
-from . import WARNING, LintCheck
+from . import ERROR, LintCheck
 
 #: Jinja expressions that are part of a normal conda build string.
 _PKG_HASH_RE = re.compile(r"\{\{\s*PKG_HASH\s*\}\}")
@@ -54,7 +54,7 @@ class manifest_build_string(LintCheck):
     example ``py310`` or ``cuda118``), not in arbitrary trailing text.
     """
 
-    severity = WARNING
+    severity = ERROR
 
     def check_recipe(self, recipe: Recipe) -> None:
         for section_path in recipe.get_all_section_occurrences("build"):

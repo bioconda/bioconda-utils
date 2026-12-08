@@ -18,7 +18,7 @@ from bioconda_utils.containers import docker_utils, pkg_test, upload
 from bioconda_utils.containers.artifacts import UploadResult
 from bioconda_utils.support.subproc import run
 
-SAMTOOLS_1_3_0 = PkgBuildRef(name="samtools", version="1.3", build_string="0")
+SAMTOOLS_1_3_0 = PkgBuildRef(name="samtools", version="1.3", build_string="h1234567_0")
 BIOCONTAINERS = _types.QuayUploadTarget("biocontainers")
 
 
@@ -701,7 +701,7 @@ def test_mulled_upload_passes_target_platform(monkeypatch):
         SAMTOOLS_1_3_0, BIOCONTAINERS, ContainerPlatform.LINUX_ARM64
     )
 
-    ref = "quay.io/biocontainers/samtools:1.3--0-arm64"
+    ref = "quay.io/biocontainers/samtools:1.3--h1234567_0-arm64"
     assert any(ref in arg for arg in commands[1])
     assert record.platform_ref == ref
     assert record.digest == "sha256:" + "a" * 64
@@ -732,7 +732,9 @@ def test_mulled_upload_stages_amd64_under_suffixed_tag(monkeypatch):
 
     upload.mulled_upload(SAMTOOLS_1_3_0, BIOCONTAINERS, ContainerPlatform.LINUX_AMD64)
 
-    assert "quay.io/biocontainers/samtools:1.3--0-amd64" in " ".join(commands[1])
+    assert "quay.io/biocontainers/samtools:1.3--h1234567_0-amd64" in " ".join(
+        commands[1]
+    )
 
 
 def test_mulled_upload_rejects_wrong_source_platform(monkeypatch):
@@ -783,13 +785,16 @@ def test_upload_mulled_image_source_records_destination_digest(monkeypatch):
 
     record = upload.upload_mulled_image_source(
         "docker-archive:/tmp/samtools.tar.gz",
-        "quay.io/biocontainers/samtools:1.3--0",
+        "quay.io/biocontainers/samtools:1.3--h1234567_0",
         ContainerPlatform.LINUX_ARM64,
     )
 
     assert commands[1][0:4] == ["skopeo", "--command-timeout", "600s", "copy"]
     assert commands[2][0:4] == ["skopeo", "inspect", "--format", "{{.Digest}}"]
-    assert commands[2][-1] == "docker://quay.io/biocontainers/samtools:1.3--0-arm64"
+    assert (
+        commands[2][-1]
+        == "docker://quay.io/biocontainers/samtools:1.3--h1234567_0-arm64"
+    )
     assert record.digest == "sha256:" + "d" * 64
 
 
@@ -800,7 +805,7 @@ def test_upload_mulled_image_source_requires_registry_auth_by_default(monkeypatc
     with pytest.raises(ValueError, match="--use-existing-auth"):
         upload.upload_mulled_image_source(
             "docker-archive:/tmp/samtools.tar.gz",
-            "quay.io/biocontainers/samtools:1.3--0",
+            "quay.io/biocontainers/samtools:1.3--h1234567_0",
             ContainerPlatform.LINUX_ARM64,
         )
 
@@ -829,7 +834,7 @@ def test_upload_mulled_image_source_can_use_ambient_registry_auth(monkeypatch):
 
     upload.upload_mulled_image_source(
         "docker-archive:/tmp/samtools.tar.gz",
-        "quay.io/biocontainers/samtools:1.3--0",
+        "quay.io/biocontainers/samtools:1.3--h1234567_0",
         ContainerPlatform.LINUX_ARM64,
         use_existing_auth=True,
     )
@@ -855,8 +860,8 @@ def test_purge_image_removes_biocontainers_local_image(monkeypatch):
     docker_utils.purgeImage(SAMTOOLS_1_3_0, ContainerPlatform.LINUX_AMD64)
 
     assert commands == [
-        ["docker", "rmi", "quay.io/biocontainers/samtools:1.3--0-arm64"],
-        ["docker", "rmi", "quay.io/biocontainers/samtools:1.3--0"],
+        ["docker", "rmi", "quay.io/biocontainers/samtools:1.3--h1234567_0-arm64"],
+        ["docker", "rmi", "quay.io/biocontainers/samtools:1.3--h1234567_0"],
     ]
 
 
@@ -893,7 +898,7 @@ def test_mulled_upload_sources_local_image_from_biocontainers(monkeypatch):
         ContainerPlatform.LINUX_AMD64,
     )
 
-    assert sources == ["docker-daemon:quay.io/biocontainers/samtools:1.3--0"]
+    assert sources == ["docker-daemon:quay.io/biocontainers/samtools:1.3--h1234567_0"]
 
 
 def test_utils_run_logs_and_redacts_secrets(caplog):

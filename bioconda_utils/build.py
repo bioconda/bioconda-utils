@@ -25,7 +25,10 @@ from conda_build import api
 from conda_build.exceptions import DependencyNeedsBuildingError
 
 from bioconda_utils.build_failure import BuildFailureRecord
-from bioconda_utils.build_string import UnsupportedBuildString, parse_build_string
+from bioconda_utils.build_string import (
+    UnsupportedBuildString,
+    parse_standard_build_string,
+)
 from bioconda_utils.rattler.rattler_build_bridge import (
     get_rattler_build_global_variants_paths,
     get_rattler_cache_dir_path,
@@ -165,7 +168,7 @@ def _validate_manifest_build_strings(
     for pkg_path in pkg_paths:
         pkg_ref = pkg_test.get_image_name(pkg_path)
         try:
-            parse_build_string(pkg_ref.build_string)
+            parse_standard_build_string(pkg_ref.build_string)
         except UnsupportedBuildString as exc:
             logger.error(
                 "BUILD ERROR: %s cannot be published as a mulled image: %s. "
@@ -271,9 +274,6 @@ def build(
 
     if pkg_paths is None:
         pkg_paths = []
-
-    if mulled_upload_target and not _validate_manifest_build_strings(recipe, pkg_paths):
-        return BuildResult(False, None)
 
     if linter:
         logger.info("Linting recipe %s", recipe)
@@ -889,6 +889,13 @@ def build_recipes(
                     "BUILD ERROR: could not determine dependencies for recipe %s: %s"
                 )
             logger.error(message, recipe, exc)
+            failed.append(recipe)
+            for pkg in nx.algorithms.descendants(subdag, name):
+                skip_dependent[pkg].append(recipe)
+            continue
+        if mulled_upload_target and not _validate_manifest_build_strings(
+            recipe, pkg_paths
+        ):
             failed.append(recipe)
             for pkg in nx.algorithms.descendants(subdag, name):
                 skip_dependent[pkg].append(recipe)
