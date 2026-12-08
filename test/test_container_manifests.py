@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from bioconda_utils._types import ContainerPlatform
+from bioconda_utils.build_string import UnsupportedBuildString
 from bioconda_utils.containers import container_manifests
 from bioconda_utils.containers.container_manifests import (
     ManifestDescriptor,
@@ -78,11 +79,40 @@ def test_multiarch_ref_passes_through_version_only_tags():
     )
 
 
-def test_multiarch_ref_handles_old_style_build_number():
-    assert (
-        container_manifests.multiarch_ref("quay.io/biocontainers/samtools:1.2--0")
-        == "quay.io/biocontainers/samtools:1.2"
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "quay.io/biocontainers/samtools:1.2--0",
+        "quay.io/biocontainers/sra-tools:3.4.1--2_linux_64",
+        "quay.io/biocontainers/seidr:0.14.2--nompi_h1234567",
+        "quay.io/biocontainers/ssdrippipeline:1.0--kuan",
+    ],
+)
+def test_multiarch_ref_rejects_unsupported_build_string(ref):
+    with pytest.raises(UnsupportedBuildString, match="Unsupported build string"):
+        container_manifests.multiarch_ref(ref)
+
+
+def test_reconcile_manifests_rejects_unsupported_multiarch_alias(monkeypatch):
+    canonical = "quay.io/biocontainers/sra-tools:3.4.1--2_linux_64"
+    records = [
+        MulledImageRecord(
+            canonical,
+            ContainerPlatform.LINUX_AMD64,
+            f"{canonical}-amd64",
+            "sha256:" + "a" * 64,
+        )
+    ]
+    calls = []
+    monkeypatch.setattr(
+        container_manifests,
+        "reconcile_manifest",
+        lambda ref, grouped, *_args, **_kwargs: calls.append((ref, grouped)) or True,
     )
+
+    with pytest.raises(UnsupportedBuildString, match="Unsupported build string"):
+        container_manifests.reconcile_manifests(records)
+    assert calls == []
 
 
 def test_reconcile_manifests_creates_multiarch_index_from_different_build_hashes(

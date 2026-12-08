@@ -6,7 +6,6 @@ import base64
 import json
 import logging
 import os
-import re
 import shutil
 import tempfile
 import uuid
@@ -22,6 +21,7 @@ from .._types import (
     docker_platform_staging_suffix,
     normalize_container_platform,
 )
+from ..build_string import parse_standard_build_string
 from ..support.subproc import run
 from . import oci
 
@@ -59,8 +59,8 @@ class ManifestDescriptor:
 def platform_ref(canonical_ref: str, platform: ContainerPlatform) -> str:
     """Return the architecture-specific staging ref for a canonical image ref.
 
-    >>> platform_ref("quay.io/biocontainers/samtools:1.20--0", "linux/arm64")
-    'quay.io/biocontainers/samtools:1.20--0-arm64'
+    >>> platform_ref("quay.io/biocontainers/samtools:1.20--h9dcdb79_1", "linux/arm64")
+    'quay.io/biocontainers/samtools:1.20--h9dcdb79_1-arm64'
     """
     image_ref, separator, tag = canonical_ref.rpartition(":")
     if not separator or "/" not in image_ref:
@@ -70,28 +70,23 @@ def platform_ref(canonical_ref: str, platform: ContainerPlatform) -> str:
     return f"{image_ref}:{tag}-{docker_platform_staging_suffix(platform)}"
 
 
-_BUILD_STRING_RE = re.compile(r"^(?:(.*?)h[0-9a-f]{7})?_?(\d+)$")
-
-
 def _extract_variant_prefix(build_string: str) -> str:
-    """Extract the platform-independent variant prefix from a conda build string.
+    """Extract the platform-independent variant prefix from a build string.
 
-    Conda build strings have the form ``<variant_prefix>?<hash>_<build_number>``.
+    Conda build strings have the form ``<variant_prefix>h<hash>_<build_number>``.
     The hash is always ``h`` followed by exactly 7 hex characters. Everything
     before the hash is a variant prefix such as ``py310`` or ``r44``; it is
     empty for packages with no variant matrix.
+
+    Raises :class:`UnsupportedBuildString` for non-standard build strings.
 
     >>> _extract_variant_prefix("h9dcdb79_1")
     ''
     >>> _extract_variant_prefix("py310h8fb3dee_0")
     'py310'
-    >>> _extract_variant_prefix("0")
-    ''
     """
-    m = _BUILD_STRING_RE.match(build_string)
-    if m and m.group(1):
-        return m.group(1)
-    return ""
+    variant_prefix, _ = parse_standard_build_string(build_string)
+    return variant_prefix
 
 
 def multiarch_ref(canonical_ref: str) -> str:
@@ -100,6 +95,9 @@ def multiarch_ref(canonical_ref: str) -> str:
     Strips the conda build hash from the tag, preserving version and any
     variant prefix (e.g. ``py310``). The result is the tag under which a
     multi-architecture OCI index should be published.
+
+    Raises :class:`UnsupportedBuildString` for build strings that are not in
+    the standard parseable form.
 
     >>> multiarch_ref("quay.io/biocontainers/samtools:1.24--h9dcdb79_1")
     'quay.io/biocontainers/samtools:1.24'
@@ -461,6 +459,9 @@ def reconcile_manifests(
     is published at each multi-arch ref, combining all available platforms.
     Variant matrices are handled correctly because different variants (e.g.
     ``py310`` vs ``py312``) produce different multi-arch refs.
+
+    Raises :class:`UnsupportedBuildString` for any record whose build string
+    is not in the standard parseable form.
 
     Returns ``(n_changed, n_total)`` for logging/progress reporting.
     """

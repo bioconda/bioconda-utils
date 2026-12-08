@@ -215,7 +215,8 @@ class Config:
 type RepoDataKey = tuple[Channel, Subdir]
 
 
-class PackageRecord(NamedTuple):
+@dataclass(frozen=True, slots=True)
+class PackageRecord:
     """The repodata fields bioconda-utils indexes for package queries.
 
     Full repodata and CEP-16 package shards are both normalized to this shape
@@ -228,6 +229,14 @@ class PackageRecord(NamedTuple):
     build: str
     build_number: int
     depends: tuple[str, ...] | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RepositoryPackageRecord(PackageRecord):
+    """A package record together with the repository publishing it."""
+
+    channel: Channel
+    subdir: Subdir
 
 
 def parse_package_record(

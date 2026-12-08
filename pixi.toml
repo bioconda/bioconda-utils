@@ -88,6 +88,7 @@ pytest = ">=3.3"
 pytest-cov = "*"
 
 [feature.dev.dependencies]
+pyrefly = ">=1.4.0,<2"
 ty = "*"
 ruff = "*"
 "go-shfmt" = "*"
@@ -126,7 +127,7 @@ cmd = "python scripts/generate-requirements-txt.py --check"
 description = "Check that the shipped conda requirements file is current"
 
 [tasks.check]
-cmd = "ruff check . && ty check ."
+cmd = "ruff check . && ty check . && pyrefly check"
 depends-on = ["check-requirements"]
 description = "Run fast Python static checks"
 
