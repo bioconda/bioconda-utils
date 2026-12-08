@@ -25,7 +25,7 @@ from bioconda_utils._types import (
     docker_platform_tag_suffix,
     package_subdir_to_container_platform,
 )
-from bioconda_utils.build_string import parse_build_string
+from bioconda_utils.build_string import parse_standard_build_string
 from bioconda_utils.conda import repodata
 from bioconda_utils.containers.container_manifests import (
     resolve_registry_creds,
@@ -151,7 +151,7 @@ def _canonical_image_ref(
         raise ValueError(
             f"Cannot determine the build string from mulled image ref {img}: {tag}"
         )
-    parse_build_string(build_string)
+    parse_standard_build_string(build_string)
     if label:
         tag = f"{tag}-{label}"
     return f"quay.io/{mulled_upload_target}/{name}:{tag}"

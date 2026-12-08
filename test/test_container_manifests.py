@@ -79,27 +79,21 @@ def test_multiarch_ref_passes_through_version_only_tags():
     )
 
 
-def test_multiarch_ref_handles_old_style_build_number():
-    assert (
-        container_manifests.multiarch_ref("quay.io/biocontainers/samtools:1.2--0")
-        == "quay.io/biocontainers/samtools:1.2"
-    )
-
-
 @pytest.mark.parametrize(
     "ref",
     [
+        "quay.io/biocontainers/samtools:1.2--0",
         "quay.io/biocontainers/sra-tools:3.4.1--2_linux_64",
         "quay.io/biocontainers/seidr:0.14.2--nompi_h1234567",
         "quay.io/biocontainers/ssdrippipeline:1.0--kuan",
     ],
 )
 def test_multiarch_ref_rejects_unsupported_build_string(ref):
-    with pytest.raises(UnsupportedBuildString, match="unsupported build string"):
+    with pytest.raises(UnsupportedBuildString, match="Unsupported build string"):
         container_manifests.multiarch_ref(ref)
 
 
-def test_reconcile_manifests_skips_unsupported_multiarch_alias(monkeypatch, caplog):
+def test_reconcile_manifests_rejects_unsupported_multiarch_alias(monkeypatch):
     canonical = "quay.io/biocontainers/sra-tools:3.4.1--2_linux_64"
     records = [
         MulledImageRecord(
@@ -116,9 +110,9 @@ def test_reconcile_manifests_skips_unsupported_multiarch_alias(monkeypatch, capl
         lambda ref, grouped, *_args, **_kwargs: calls.append((ref, grouped)) or True,
     )
 
-    assert container_manifests.reconcile_manifests(records) == (1, 1)
-    assert [ref for ref, _ in calls] == [canonical]
-    assert "Skipping shared multi-arch tag" in caplog.text
+    with pytest.raises(UnsupportedBuildString, match="Unsupported build string"):
+        container_manifests.reconcile_manifests(records)
+    assert calls == []
 
 
 def test_reconcile_manifests_creates_multiarch_index_from_different_build_hashes(

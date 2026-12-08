@@ -23,7 +23,10 @@ from conda_build.exceptions import DependencyNeedsBuildingError
 from rattler_build.progress import RichProgressCallback
 
 from bioconda_utils.build_failure import BuildFailureRecord
-from bioconda_utils.build_string import UnsupportedBuildString, parse_build_string
+from bioconda_utils.build_string import (
+    UnsupportedBuildString,
+    parse_standard_build_string,
+)
 from bioconda_utils.rattler.rattler_build_bridge import (
     get_rattler_cache_dir_path,
     load_rattler_build_global_variants,
@@ -107,7 +110,7 @@ def _validate_manifest_build_strings(
     for pkg_path in pkg_paths:
         pkg_ref = pkg_test.get_image_name(pkg_path)
         try:
-            parse_build_string(pkg_ref.build_string)
+            parse_standard_build_string(pkg_ref.build_string)
         except UnsupportedBuildString as exc:
             logger.error(
                 "BUILD ERROR: %s cannot be published as a mulled image: %s. "

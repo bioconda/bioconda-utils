@@ -7,7 +7,7 @@ from bioconda_utils._types import CONDA, RecipePath
 from bioconda_utils.build_string import (
     UnsupportedBuildString,
     is_standard_build_string,
-    parse_build_string,
+    parse_standard_build_string,
 )
 from bioconda_utils.lint.check_build_string import _normalize_build_string_template
 
@@ -22,7 +22,7 @@ from bioconda_utils.lint.check_build_string import _normalize_build_string_templ
     ],
 )
 def test_parse_standard_build_string(build_string, expected):
-    assert parse_build_string(build_string, require_hash=True) == expected
+    assert parse_standard_build_string(build_string) == expected
 
 
 @pytest.mark.parametrize(
@@ -33,16 +33,13 @@ def test_parse_standard_build_string(build_string, expected):
         "nompi_h1234567",
         "h1234567",
         "0",
+        "py_0",
     ],
 )
 def test_standard_build_string_rejects_unsupported_forms(build_string):
     assert not is_standard_build_string(build_string)
     with pytest.raises(UnsupportedBuildString):
-        parse_build_string(build_string, require_hash=True)
-
-
-def test_legacy_build_string_still_accepts_bare_build_number():
-    assert parse_build_string("0") == ("", 0)
+        parse_standard_build_string(build_string)
 
 
 @pytest.mark.parametrize(
@@ -79,5 +76,13 @@ def test_build_validation_rejects_nonstandard_build_string(tmp_path, caplog):
 
     bad = tmp_path / "one-1.0-2_linux_64.conda"
     bad.touch()
+    assert not build._validate_manifest_build_strings(recipe, [bad])
+    assert "cannot be published as a mulled image" in caplog.text
+
+
+def test_build_validation_rejects_bare_build_number(tmp_path, caplog):
+    bad = tmp_path / "one-1.0-0.conda"
+    bad.touch()
+    recipe = RecipePath(Path("recipes/one"), CONDA)
     assert not build._validate_manifest_build_strings(recipe, [bad])
     assert "cannot be published as a mulled image" in caplog.text
