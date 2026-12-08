@@ -35,11 +35,11 @@ from .._types import (
     PackageRecord,
     PackageSubdir,
     PkgBuildRef,
-    RepositoryPackageRecord,
+    RepodataRecord,
     Subdir,
     container_platform_to_package_subdir,
     native_container_platform,
-    parse_package_record,
+    parse_repodata_record,
 )
 from ..support.caching import file_lock, get_cache_root, memoize
 from .fetch import FetchRequest, fetch
@@ -233,18 +233,18 @@ class RepoData:
         subdir = data["info"]["subdir"]
         RepoData._populate_records(
             connection,
-            RepoData._parse_package_records(packages, subdir),
+            RepoData._parse_repodata_records(packages, subdir),
             subdir=subdir,
             fetched_at=fetched_at,
         )
 
     @staticmethod
-    def _parse_package_records(
+    def _parse_repodata_records(
         packages: Mapping[str, object], subdir: str
-    ) -> Iterator[PackageRecord]:
+    ) -> Iterator[RepodataRecord]:
         for filename, raw_record in packages.items():
             try:
-                yield parse_package_record(raw_record)
+                yield parse_repodata_record(raw_record)
             except TypeError as exc:
                 raise ValueError(
                     f"Invalid package record {filename!r} in {subdir} repodata: {exc}"
@@ -253,7 +253,7 @@ class RepoData:
     @staticmethod
     def _populate_records(
         connection: sqlite3.Connection,
-        records: Iterable[PackageRecord],
+        records: Iterable[RepodataRecord],
         *,
         subdir: Subdir,
         fetched_at: float,
@@ -410,9 +410,7 @@ class RepoData:
             for version in sorted(versions, key=VersionOrder)
         }
 
-    def get_packages(
-        self, query: PackageQuery = _ALL_PACKAGES
-    ) -> list[RepositoryPackageRecord]:
+    def get_packages(self, query: PackageQuery = _ALL_PACKAGES) -> list[PackageRecord]:
         """Return complete records in channel, subdir, and repository row order.
 
         Records retain duplicate builds and use immutable dependency tuples,
@@ -433,7 +431,7 @@ class RepoData:
         ):
             dependencies = json.loads(depends)
             records.append(
-                RepositoryPackageRecord(
+                PackageRecord(
                     name=name,
                     version=version,
                     build=build,

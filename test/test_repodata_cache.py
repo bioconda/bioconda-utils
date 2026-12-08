@@ -16,7 +16,7 @@ from bioconda_utils._types import (
     Config,
     PackageRecord,
     PkgBuildRef,
-    RepositoryPackageRecord,
+    RepodataRecord,
 )
 from bioconda_utils.conda.repodata import PackageQuery, RepoData
 from bioconda_utils.conda.shards import ShardClient
@@ -567,8 +567,8 @@ def test_rows_preserve_dependencies_duplicates_and_row_order(populated):
         ("conda-forge", "noarch"),
     }
     assert all(
-        isinstance(row, RepositoryPackageRecord)
-        and isinstance(row, PackageRecord)
+        isinstance(row, PackageRecord)
+        and isinstance(row, RepodataRecord)
         and row.depends == ("python >=3.10", "zlib")
         and row.version == "1"
         and row.name == "example"

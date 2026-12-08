@@ -26,9 +26,9 @@ from bioconda_utils._types import (
     Channel,
     Config,
     ContainerPlatform,
+    PackageRecord,
     PackageSubdir,
     RecipePath,
-    RepositoryPackageRecord,
     Subdir,
 )
 from bioconda_utils.conda import conda_build_bridge
@@ -1357,8 +1357,8 @@ def _repository_package(
     name: str = "samtools",
     version: str = "1.24",
     build_number: int = 1,
-) -> RepositoryPackageRecord:
-    return RepositoryPackageRecord(
+) -> PackageRecord:
+    return PackageRecord(
         name=name,
         version=version,
         build=build,

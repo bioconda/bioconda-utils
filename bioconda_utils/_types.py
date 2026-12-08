@@ -216,12 +216,13 @@ type RepoDataKey = tuple[Channel, Subdir]
 
 
 @dataclass(frozen=True, slots=True)
-class PackageRecord:
-    """The repodata fields bioconda-utils indexes for package queries.
+class RepodataRecord:
+    """A normalized package entry parsed from repodata.
 
     Full repodata and CEP-16 package shards are both normalized to this shape
     before being written to the SQLite cache, so shard queries and full-repodata
-    fallbacks return identical results.
+    fallbacks return identical results. The record carries no repository
+    provenance; see :class:`PackageRecord` for a record that does.
     """
 
     name: str
@@ -232,16 +233,16 @@ class PackageRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RepositoryPackageRecord(PackageRecord):
-    """A package record together with the repository publishing it."""
+class PackageRecord(RepodataRecord):
+    """A :class:`RepodataRecord` together with the repository publishing it."""
 
     channel: Channel
     subdir: Subdir
 
 
-def parse_package_record(
+def parse_repodata_record(
     raw: object, *, default_name: str | None = None
-) -> PackageRecord:
+) -> RepodataRecord:
     """Validate and normalize one repodata package record.
 
     Raises :class:`TypeError` for malformed records, allowing shard downloads
@@ -270,7 +271,7 @@ def parse_package_record(
         normalized_depends = tuple(depends)
     else:
         raise TypeError("package record has no valid depends list")
-    return PackageRecord(
+    return RepodataRecord(
         name=name,
         version=str(version),
         build=build,
