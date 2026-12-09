@@ -185,3 +185,28 @@ class should_not_be_noarch_source(LintCheck):
         # just search the entire source entry for a comment
         if self._pat.search(self.recipe.get_raw(f"{section}")):
             self.message(section)
+
+
+class should_not_be_noarch_dependency_selector(LintCheck):
+    """Dependencies in a noarch package cannot depend on build-time selectors.
+
+    A selector is evaluated on the platform used to build the package. Remove
+    the selector or remove noarch if the dependency differs across platforms.
+    This check does not apply to dependencies used only for testing.
+    """
+
+    _selector = re.compile(r"\s+#\s*\[[^\[\]]+\]\s*$")
+
+    def check_recipe(self, recipe: Recipe) -> None:
+        for section, noarch in recipe.get_all_section_occurrences("build/noarch").items():
+            if not noarch:
+                continue
+            root = section.removesuffix("build/noarch")
+            for key in ("build", "host", "run", "run_constrained"):
+                path = f"{root}requirements/{key}"
+                if not recipe.get(path, None):
+                    continue
+                row, _, _, _ = recipe.get_raw_range(path)
+                for index, line in enumerate(recipe.get_raw(path).splitlines(), row):
+                    if line.strip() and not line.lstrip().startswith("#") and self._selector.search(line):
+                        self.message(line=index)
