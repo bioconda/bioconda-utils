@@ -130,7 +130,7 @@ def load_rattler_build_global_variants(
     global_variants = rb.VariantConfig()
 
     for path in paths:
-        global_variants.merge(
+        global_variants = global_variants.merge(
             rb.VariantConfig.from_conda_build_config(path, jinja_config=jinja_config)
         )
 
