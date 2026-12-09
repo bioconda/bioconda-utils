@@ -603,9 +603,7 @@ def should_skip_platform(
         case BuildSystem.RATTLER:
             if platform not in additional_platforms:
                 return False
-            global_variants = load_rattler_build_global_variants(
-                rb.PlatformConfig(target_platform=str(platform))
-            )
+            global_variants = load_rattler_build_global_variants(platform)
             rendered_variants = render_rattler_recipe(recipe.path, global_variants)
             for variant in rendered_variants:
                 # Is there a more elegant way to access the `extra` section?
