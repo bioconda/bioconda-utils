@@ -137,18 +137,19 @@ def test_pkg_test_temporary_container(build_pkg):
 
 def test_get_test_command_extracts_rattler_recipe_metadata(monkeypatch, tmp_path):
     recipe = dedent("""
-        schema_version: 1
-        package:
-          name: example
-          version: 1
-        requirements:
-          run:
-            - python
-        tests:
-          - script: echo hello
-          - python:
-              imports:
-                - example
+        recipe:
+            schema_version: 1
+            package:
+                name: example
+                version: 1
+            requirements:
+                run:
+                    - python
+            tests:
+                - script: echo hello
+                - python:
+                    imports:
+                        - example
         """)
     member = SimpleNamespace(name="info/recipe/rendered_recipe.yaml")
 

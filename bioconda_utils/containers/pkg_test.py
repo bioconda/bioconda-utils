@@ -11,9 +11,8 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-import yaml
-
 import rattler_build as rb
+import yaml
 
 from .._types import (
     MULLED_LOCAL_NAMESPACE,
@@ -59,7 +58,8 @@ def get_test_command(path: Path) -> str:
         # configuration required and Stage0 is equivalent to Stage1.
         with open(recipe_path, "r") as f:
             content = yaml.safe_load(f)
-        recipe_meta = rb.Stage0Recipe.from_yaml(content["recipe"])
+        recipe_meta = rb.Stage0Recipe.from_yaml(yaml.safe_dump(content["recipe"]))
+
         rendered_recipe = recipe_meta.to_dict()
         recipe_tests = rendered_recipe.get("tests", [])
         tests_commands = [
