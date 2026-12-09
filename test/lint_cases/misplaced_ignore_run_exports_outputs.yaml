@@ -1,0 +1,33 @@
+expected_failures:
+  - misplaced_ignore_run_exports
+recipes:
+  example:
+    package:
+      name: example
+      version: 1
+    source:
+      url: https://somewhere
+      sha256: 123
+    build:
+      number: 0
+      noarch: generic
+    outputs:
+      - name: correct
+        build:
+          noarch: generic
+          run_exports: ["{{ pin_subpackage('correct') }}"]
+          ignore_run_exports: [zlib]
+        test:
+          commands: [correct --version]
+      - name: misplaced
+        build:
+          noarch: generic
+          run_exports: ["{{ pin_subpackage('misplaced') }}"]
+        requirements:
+          ignore_run_exports: [zlib]
+        test:
+          commands: [misplaced --version]
+    about:
+      license: MIT
+      home: https://elsewhere
+      summary: example
