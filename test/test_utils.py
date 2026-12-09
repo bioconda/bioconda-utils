@@ -1799,7 +1799,7 @@ def test_load_conda_build_config_reads_pinnings_from_env_root(monkeypatch, tmp_p
     # The packaged config is resolved relative to the bioconda_utils package,
     # independent of the working directory the interpreter was started from.
     packaged = Path(config.exclusive_config_files[1])
-    assert packaged.name == "bioconda_utils-conda_build_config.yaml"
+    assert packaged.name == "conda_build_config.yaml"
     assert packaged.is_file()
 
 
@@ -1976,7 +1976,7 @@ def test_conda_build_sysroot(config_fixture):
     Test if CONDA_BUILD_SYSROOT is empty/unset and correctly set after compiler activation.
     """
     # conda-build >=3.18.0 sets CONDA_BUILD_SYSROOT to a hard-coded default path.
-    # We clear its value in our bioconda_utils-conda_build_config.yaml.
+    # We clear its value in our bioconda_utils/conda_build_config.yaml.
     # With CONDA_BUILD_SYSROOT being empty, the activation script of clang_osx-64
     # can set it to a valid path.
     r = Recipes(

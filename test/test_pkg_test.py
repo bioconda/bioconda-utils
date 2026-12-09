@@ -2,8 +2,10 @@ import subprocess as sp
 import sys
 from pathlib import Path
 from textwrap import dedent
+from types import SimpleNamespace
 
 import pytest
+from conda_package_streaming import package_streaming
 from helpers import Recipes, ensure_missing, get_rattler_params
 
 from bioconda_utils import build
@@ -131,3 +133,39 @@ def test_pkg_test_temporary_container(build_pkg):
         res = pkg_test.test_package_in_temporary_container(pkg)
         assert res is not None
         assert res.returncode == 0
+
+
+def test_get_test_command_extracts_rattler_recipe_metadata(monkeypatch, tmp_path):
+    recipe = dedent("""
+        recipe:
+            schema_version: 1
+            package:
+                name: example
+                version: 1
+            requirements:
+                run:
+                    - python
+            tests:
+                - script: echo hello
+                - python:
+                    imports:
+                        - example
+        """)
+    member = SimpleNamespace(name="info/recipe/rendered_recipe.yaml")
+
+    class Archive:
+        def extract(self, member, destination):
+            recipe_path = Path(destination) / member.name
+            recipe_path.parent.mkdir(parents=True, exist_ok=True)
+            recipe_path.write_text(recipe)
+
+    monkeypatch.setattr(
+        package_streaming,
+        "stream_conda_info",
+        lambda _path: [(Archive(), member)],
+    )
+
+    command = pkg_test.get_test_command(tmp_path / "example.conda")
+
+    assert "echo hello" in command
+    assert "import example" in command

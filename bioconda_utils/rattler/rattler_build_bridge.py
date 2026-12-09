@@ -6,51 +6,13 @@ import os
 import shutil
 from pathlib import Path
 
-import conda_build.config as cb_config
-import conda_build.metadata as cb_metadata
 import rattler_build as rb
 
+from bioconda_utils.support.env import env_root
+
 from .._types import RattlerDictList
-from ..conda.conda_build_bridge import subdir_to_oslabel
-from ..conda.repodata import PackageSubdir, RepoData
+from ..conda.repodata import PackageSubdir
 from ..support.caching import get_cache_root
-
-
-def _filter_config(config_path: Path, platform: PackageSubdir | None) -> str:
-    """
-    Filter a conda-build configuration file for the native platform.
-
-    Removes conda-build platform selector lines that are not supported by
-    rattler-build and returns the remaining configuration as a string.
-
-    Args:
-        config_path: Path to the config yaml file.
-        platform: optional conda package subdir (e.g., ``linux-64``). If ``None``,
-            the native platform will be used.
-
-    Returns:
-        Filtered config as string.
-    """
-
-    platform = platform or RepoData.native_subdir()
-    os_label = subdir_to_oslabel(platform)
-    arch: str = platform.removeprefix(f"{os_label}-")
-    config = cb_config.Config()
-    # These setters warn because overriding the build platform is unusual.
-    # Native selector filtering needs no override.
-    if config.platform != os_label:
-        config.platform = os_label
-    if str(config.arch) != arch:
-        config.arch = arch
-    namespace = cb_metadata.get_selectors(config)
-
-    with open(config_path, "r") as f:
-        raw = f.read()
-
-    filtered: str = cb_metadata.select_lines(
-        text=raw, namespace=namespace, variants_in_place=False
-    )
-    return filtered
 
 
 def get_rattler_build_global_variants_paths() -> list[Path]:
@@ -60,11 +22,15 @@ def get_rattler_build_global_variants_paths() -> list[Path]:
     bioconda_utils_bin = shutil.which("bioconda-utils")
     if bioconda_utils_bin is None:
         raise FileNotFoundError("Unable to find bioconda-utils on PATH")
-    env_root = Path(bioconda_utils_bin).parents[1]
+    bioconda_variants = (
+        Path(__file__).resolve().parent.parent / "conda_build_config.yaml"
+    )
+    assert bioconda_variants.exists(), (
+        f"Expected bioconda variants file at {bioconda_variants}"
+    )
     return [
-        Path(env_root) / "bioconda_utils-conda_build_config.yaml",
-        Path(__file__).resolve().parent.parent
-        / "bioconda_utils-conda_build_config.yaml",
+        env_root() / "conda_build_config.yaml",
+        bioconda_variants,
     ]
 
 
@@ -152,23 +118,21 @@ def load_rattler_build_global_variants(
     platform: PackageSubdir | None,
 ) -> rb.VariantConfig:
     """Load the global rattler-build variant configuration."""
+    jinja_config = rb.JinjaConfig(
+        platform=rb.PlatformConfig(
+            target_platform=str(platform) if platform is not None else None
+        )
+    )
     paths: list[Path] = get_rattler_build_global_variants_paths()
 
-    filtered_yaml: str = ""
+    global_variants = rb.VariantConfig()
 
-    for p in paths:
-        if p.exists():
-            filtered_yaml = _filter_config(p, platform)
-            break
-
-    if not filtered_yaml:
-        path_str: str = ", ".join([str(p) for p in paths])
-        raise FileNotFoundError(
-            f"Failed to load bioconda_utils-variants.yaml from any of these paths: {path_str}"
+    for path in paths:
+        global_variants = global_variants.merge(
+            rb.VariantConfig.from_conda_build_config(path, jinja_config=jinja_config)
         )
-    else:
-        global_variants: rb.VariantConfig = rb.VariantConfig.from_yaml(filtered_yaml)
-        return global_variants
+
+    return global_variants
 
 
 def get_rattler_cache_dir_path() -> Path:

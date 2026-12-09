@@ -206,26 +206,17 @@ set -eo pipefail
 # a linux-64/linux-aarch64 and noarch directory within that directory, so we
 # make sure it exists before adding the channel.
 # Also ensure conda-build's local channel directory exists the same way.
-for local_channel in '/opt/conda/conda-bld' '{self.container_staging}'; do
-  mkdir -p "${{local_channel}}"/linux-64
-  mkdir -p "${{local_channel}}"/linux-aarch64
-  mkdir -p "${{local_channel}}"/noarch
-  conda index "${{local_channel}}"
-done
+mkdir -p "{self.container_staging}"/linux-64
+mkdir -p "{self.container_staging}"/linux-aarch64
+mkdir -p "{self.container_staging}"/noarch
+conda index "{self.container_staging}"
 
 # The actual building...
-# we explicitly point to the meta.yaml, in order to keep
-# conda-build from building all subdirectories
-rattler-build build -c file://{self.container_staging} {self.rattler_build_args} --recipe {self.container_recipe}/recipe.yaml --output-dir {self.container_staging} 2>&1
+# we explicitly point to the recipe.yaml, in order to keep
+# rattler-build from building all subdirectories
+rattler-build build {self.rattler_build_args} --recipe {self.container_recipe}/recipe.yaml --output-dir "{self.container_staging}" 2>&1
 
-# copy all built packages to the staging area
-find /opt/conda/conda-bld \
-  -name src_cache -prune -o \
-  -type f \( -name '*.tar.bz2' -o -name '*.conda' \) -print0 |
-  xargs -0 -- cp -t '{self.container_staging}/{arch}' --
-#While technically better, this is slower and more prone to breaking
-#cp `conda-build {self.conda_build_args} {self.container_recipe}/meta.yaml --output | grep -e '\.tar\.bz2$' -e '\.conda$')` {self.container_staging}/{arch}
-conda index {self.container_staging}
+conda index "{self.container_staging}"
 """
 
 # ----------------------------------------------------------------------------
@@ -626,16 +617,24 @@ class RecipeBuilder:
                 build_args_list = [rattler_args]
                 global_variants = get_rattler_build_global_variants_paths()
 
+                variant_dir = build_dir / "variants"
+                variant_dir.mkdir(exist_ok=True, parents=True)
+                variant_dir.chmod(0o755)
+
                 for i, variant in enumerate(global_variants):
                     if variant.exists():
-                        variant_dir = build_dir / "variants"
-                        variant_dir.mkdir(exist_ok=True)
-                        variant_dir.chmod(0o755)
-                        name = f"variant_{i}.yaml"
-                        staged_variant = variant_dir / name
+                        variant_subdir = variant_dir / f"variant_{i}"
+                        variant_subdir.mkdir(exist_ok=True)
+                        variant_subdir.chmod(0o755)
+                        name = "conda_build_config.yaml"
+                        staged_variant = variant_subdir / name
                         shutil.copyfile(variant, staged_variant)
                         staged_variant.chmod(0o644)
-                        container_variant = Path("/opt/bioconda-build-variants") / name
+                        container_variant = (
+                            Path("/opt/bioconda-build-variants")
+                            / variant_subdir.name
+                            / name
+                        )
                         build_args_list.append(
                             f"--variant-config {quote(container_variant.as_posix())}"
                         )

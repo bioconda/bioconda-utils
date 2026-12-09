@@ -71,9 +71,12 @@ platformdirs = "4.*"
 
 # resource reporting for builds
 psutil = "*"
-py-rattler-build = ">=0.81.0,<0.82"
-conda-smithy = ">=2026.8.5,<2027"
 yarl = "1.25.*"
+
+# v1-recipes
+py-rattler-build = ">=0.81.0,<0.82"
+rattler-build = ">=0.81.0,<0.82"
+conda-smithy = ">=2026.8.5,<2027"
 
 # macOS-only: provides run_conda_forge_build_setup (SDK/compiler setup
 # for Darwin CI runners)

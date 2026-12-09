@@ -20,10 +20,10 @@ import rattler_build as rb
 from conda.exceptions import UnsatisfiableError
 from conda_build import api
 from conda_build.exceptions import DependencyNeedsBuildingError
-from rattler_build.progress import RichProgressCallback
 
 from bioconda_utils.build_failure import BuildFailureRecord
 from bioconda_utils.rattler.rattler_build_bridge import (
+    get_rattler_build_global_variants_paths,
     get_rattler_cache_dir_path,
     load_rattler_build_global_variants,
     render_rattler_recipe,
@@ -244,7 +244,7 @@ def build(
         use_base_image = meta.get_value("extra/container", {}).get(
             "extended-base", False
         )
-    elif recipe.build_system == BuildSystem.RATTLER and docker_builder is not None:
+    elif recipe.build_system == BuildSystem.RATTLER:
         # We only need the rattler_args when building with docker_builder. When building without
         # docker we use py-rattler-build's bindings directly in the code.
 
@@ -261,12 +261,9 @@ def build(
 
         rattler_args = []
         if force:
-            rattler_args += ['--skip-existing "none"']
+            rattler_args += ["--skip-existing", "none"]
         else:
-            rattler_args += ['--skip-existing "all"']
-        channels_to_use = ["local"] + [c for c in channels if c != "local"]
-        for channel in channels_to_use:
-            rattler_args += ["-c", channel]
+            rattler_args += ["--skip-existing", "all"]
 
         logger.debug("Build and Channel Args: %s", rattler_args)
     if use_base_image:
@@ -326,36 +323,32 @@ def build(
                         cmd += [str(recipe.path / "meta.yaml")]
                         run(cmd, live=live_logs, status="Building recipe...")
                 case BuildSystem.RATTLER:
-                    # Convert domain values once for py-rattler-build's string API.
-                    rattler_channels = [str(channel) for channel in channels]
-                    recipe_file: Path = recipe.path / "recipe.yaml"
-                    local_variants_path: Path = recipe.path / "variants.yaml"
+                    rattler_build_cmd = [
+                        bin_for("rattler-build"),
+                        "build",
+                    ]  # , "--log-style", "simple"]
 
-                    recipe_s0 = rb.Stage0Recipe.from_file(recipe_file)
+                    variants = get_rattler_build_global_variants_paths()
 
-                    # merging variants
+                    if (local_variant := recipe.path / "variants.yaml").exists():
+                        variants.append(local_variant)
 
-                    variants: rb.VariantConfig = global_variants
-
-                    if local_variants_path.exists():
-                        local_variants = rb.VariantConfig.from_file(local_variants_path)
-                        variants = global_variants.merge(local_variants)
-
-                    # rendering recipe
-                    rendered_variants = recipe_s0.render(variants, render_config)
-
-                    built_package_names = []
-                    for variant in rendered_variants:
-                        # py-rattler-build streams its own progress to the
-                        # terminal, so no spinner is wrapped around it here.
-                        result = variant.run_build(
-                            tool_config,
-                            channels=rattler_channels,
-                            output_dir=rattler_output_dir,
-                            progress_callback=RichProgressCallback(),
+                    with sandboxed_env(whitelisted_env):
+                        cmd = (
+                            rattler_build_cmd
+                            + rattler_args
+                            + ["--recipe", str(recipe.path / "recipe.yaml")]
+                            + [
+                                item
+                                for variant in variants
+                                for item in ("--variant-config", str(variant))
+                            ]
+                            + ["--output-dir", str(rattler_output_dir)]
                         )
-                        built_package_names.extend(
-                            Path(p).name for p in result.packages
+                        run(
+                            cmd,
+                            live=live_logs,
+                            status="Building recipe...",
                         )
 
         logger.info(
