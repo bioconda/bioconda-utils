@@ -6,14 +6,12 @@ import os
 import shutil
 from pathlib import Path
 
-from bioconda_utils.support.env import env_root
-import conda_build.config as cb_config
-import conda_build.metadata as cb_metadata
 import rattler_build as rb
 
+from bioconda_utils.support.env import env_root
+
 from .._types import RattlerDictList
-from ..conda.conda_build_bridge import subdir_to_oslabel
-from ..conda.repodata import PackageSubdir, RepoData
+from ..conda.repodata import PackageSubdir
 from ..support.caching import get_cache_root
 
 
