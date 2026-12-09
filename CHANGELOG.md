@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.4.2](https://github.com/bioconda/bioconda-utils/compare/v5.4.1...v5.4.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* various rattler related fixes ([#1170](https://github.com/bioconda/bioconda-utils/issues/1170)) ([2152bd2](https://github.com/bioconda/bioconda-utils/commit/2152bd2bdecbe1136f82c3167fd05aee8cc575ed))
+
 ## [5.4.1](https://github.com/bioconda/bioconda-utils/compare/v5.4.0...v5.4.1) (2026-12-06)
 
 
