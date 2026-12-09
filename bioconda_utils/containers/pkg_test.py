@@ -11,6 +11,8 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+import rattler_build as rb
+
 from .._types import (
     MULLED_LOCAL_NAMESPACE,
     Channel,
@@ -50,11 +52,29 @@ def get_test_command(path: Path) -> str:
         "/usr/local/env-execute true",
         ". /usr/local/env-activate.sh",
     ]
-    recipe_meta = MetaData(str(input_dir))
+    if (recipe_path := input_dir / "rendered_recipe.yaml").exists():
+        # v1 recipe is loaded from the rendered version, thus no variants
+        # configuration required and Stage0 is equivalent to Stage1.
+        recipe_meta = rb.Stage0Recipe.from_file(recipe_path)
+        rendered_recipe = recipe_meta.to_dict()
+        recipe_tests = rendered_recipe.get("tests", [])
+        tests_commands = [
+            command
+            for test in recipe_tests
+            for command in test.get("script", {}).get("content", [])
+        ]
+        tests_imports = [
+            imp
+            for test in recipe_tests
+            for imp in test.get("python", {}).get("imports", [])
+        ]
+        requirements = rendered_recipe.get("requirements", {}).get("run", [])
+    else:
+        recipe_meta = MetaData(str(input_dir))
 
-    tests_commands = recipe_meta.get_value("test/commands")
-    tests_imports = recipe_meta.get_value("test/imports")
-    requirements = recipe_meta.get_value("requirements/run")
+        tests_commands = recipe_meta.get_value("test/commands")
+        tests_imports = recipe_meta.get_value("test/imports")
+        requirements = recipe_meta.get_value("requirements/run")
 
     if tests_imports or tests_commands:
         if tests_commands:
