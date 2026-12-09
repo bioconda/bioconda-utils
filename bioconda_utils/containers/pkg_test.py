@@ -11,6 +11,8 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+import yaml
+
 import rattler_build as rb
 
 from .._types import (
@@ -55,7 +57,9 @@ def get_test_command(path: Path) -> str:
     if (recipe_path := input_dir / "rendered_recipe.yaml").exists():
         # v1 recipe is loaded from the rendered version, thus no variants
         # configuration required and Stage0 is equivalent to Stage1.
-        recipe_meta = rb.Stage0Recipe.from_file(recipe_path)
+        with open(recipe_path, "r") as f:
+            content = yaml.load(f)
+        recipe_meta = rb.Stage0Recipe.from_yaml(content["recipe"])
         rendered_recipe = recipe_meta.to_dict()
         recipe_tests = rendered_recipe.get("tests", [])
         tests_commands = [
