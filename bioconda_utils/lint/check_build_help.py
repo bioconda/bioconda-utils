@@ -228,7 +228,7 @@ class missing_run_exports(LintCheck):
     it is advisable to additionally set a common version of very frequently used packages for all
     builds. This happens by specifying the version via a separate pull request in the project wide build
     configuration file here:
-    https://github.com/bioconda/bioconda-utils/blob/master/bioconda_utils/bioconda_utils-conda_build_config.yaml
+    https://github.com/bioconda/bioconda-utils/blob/master/bioconda_utils/conda_build_config.yaml
 
     Finally, note that conda is unable to conduct such pinnings in case the dependency and the depending recipe
     are updated within the same pull request. Hence, the pull request adding the run_exports statement

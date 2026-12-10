@@ -1,5 +1,31 @@
 # Changelog
 
+## [5.4.2](https://github.com/bioconda/bioconda-utils/compare/v5.4.1...v5.4.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* various rattler related fixes ([#1170](https://github.com/bioconda/bioconda-utils/issues/1170)) ([2152bd2](https://github.com/bioconda/bioconda-utils/commit/2152bd2bdecbe1136f82c3167fd05aee8cc575ed))
+
+## [5.4.1](https://github.com/bioconda/bioconda-utils/compare/v5.4.0...v5.4.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* various fixes and improvements for rattler-build backend and general logging ([#1161](https://github.com/bioconda/bioconda-utils/issues/1161)) ([31cd68d](https://github.com/bioconda/bioconda-utils/commit/31cd68dafbfcd2b40aabadaf81acf9ff9f013829))
+
+## [5.4.0](https://github.com/bioconda/bioconda-utils/compare/v5.3.1...v5.4.0) (2026-12-05)
+
+
+### Features
+
+* bump deps 12-4-2026 ([#1163](https://github.com/bioconda/bioconda-utils/issues/1163)) ([b37fc2f](https://github.com/bioconda/bioconda-utils/commit/b37fc2f4e30e7a4a543e5e38ddfcdd885af24568))
+
+
+### Bug Fixes
+
+* keep bulk builds running after recipe render failures ([#1154](https://github.com/bioconda/bioconda-utils/issues/1154)) ([223daee](https://github.com/bioconda/bioconda-utils/commit/223daeeeb3d2eb0ea2d932648d70acd2ed1333c5))
+
 ## [5.3.1](https://github.com/bioconda/bioconda-utils/compare/v5.3.0...v5.3.1) (2026-12-03)
 
 

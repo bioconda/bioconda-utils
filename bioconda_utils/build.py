@@ -23,6 +23,7 @@ from conda_build.exceptions import DependencyNeedsBuildingError
 
 from bioconda_utils.build_failure import BuildFailureRecord
 from bioconda_utils.rattler.rattler_build_bridge import (
+    get_rattler_build_global_variants_paths,
     get_rattler_cache_dir_path,
     load_rattler_build_global_variants,
     render_rattler_recipe,
@@ -188,31 +189,24 @@ def build(
         pkg_paths = []
 
     if linter:
-        match recipe.build_system:
-            case BuildSystem.RATTLER:
-                logger.warning(
-                    "Linting is currently only implemented for conda-build recipes. Skipping rattler-build recipe: %s",
-                    recipe,
-                )
-            case BuildSystem.CONDA:
-                logger.info("Linting recipe %s", recipe)
-                linter.clear_messages()
-                if linter.lint([recipe]):
-                    # One log record per finding instead of a single record
-                    # holding the whole report: each message stays attributable
-                    # and greppable, and the logger adds its own level and
-                    # timestamp per finding. The severity prefix inside the
-                    # message is the check's own severity, which is not always
-                    # ERROR (only ERROR-or-worse fails the build).
-                    for msg in linter.get_messages():
-                        logger.error("%s", msg.get_report_message())
-                    logger.error(
-                        "The recipe %s failed linting. See "
-                        "https://bioconda.github.io/contributor/linting.html for details.",
-                        recipe,
-                    )
-                    return BuildResult(False, None)
-                logger.info("Lint checks passed")
+        logger.info("Linting recipe %s", recipe)
+        linter.clear_messages()
+        if linter.lint([recipe]):
+            # One log record per finding instead of a single record
+            # holding the whole report: each message stays attributable
+            # and greppable, and the logger adds its own level and
+            # timestamp per finding. The severity prefix inside the
+            # message is the check's own severity, which is not always
+            # ERROR (only ERROR-or-worse fails the build).
+            for msg in linter.get_messages():
+                logger.error("%s", msg.get_report_message())
+            logger.error(
+                "The recipe %s failed linting. See "
+                "https://bioconda.github.io/contributor/linting.html for details.",
+                recipe,
+            )
+            return BuildResult(False, None)
+        logger.info("Lint checks passed")
 
     # Copy env allowing only whitelisted vars
     whitelisted_env = {
@@ -249,7 +243,7 @@ def build(
         use_base_image = meta.get_value("extra/container", {}).get(
             "extended-base", False
         )
-    elif recipe.build_system == BuildSystem.RATTLER and docker_builder is not None:
+    elif recipe.build_system == BuildSystem.RATTLER:
         # We only need the rattler_args when building with docker_builder. When building without
         # docker we use py-rattler-build's bindings directly in the code.
 
@@ -266,12 +260,9 @@ def build(
 
         rattler_args = []
         if force:
-            rattler_args += ['--skip-existing "none"']
+            rattler_args += ["--skip-existing", "none"]
         else:
-            rattler_args += ['--skip-existing "all"']
-        channels_to_use = ["local"] + [c for c in channels if c != "local"]
-        for channel in channels_to_use:
-            rattler_args += ["-c", channel]
+            rattler_args += ["--skip-existing", "all"]
 
         logger.debug("Build and Channel Args: %s", rattler_args)
     if use_base_image:
@@ -331,35 +322,32 @@ def build(
                         cmd += [str(recipe.path / "meta.yaml")]
                         run(cmd, live=live_logs, status="Building recipe...")
                 case BuildSystem.RATTLER:
-                    # Convert domain values once for py-rattler-build's string API.
-                    rattler_channels = [str(channel) for channel in channels]
-                    recipe_file: Path = recipe.path / "recipe.yaml"
-                    local_variants_path: Path = recipe.path / "variants.yaml"
+                    rattler_build_cmd = [
+                        bin_for("rattler-build"),
+                        "build",
+                    ]  # , "--log-style", "simple"]
 
-                    recipe_s0 = rb.Stage0Recipe.from_file(recipe_file)
+                    variants = get_rattler_build_global_variants_paths()
 
-                    # merging variants
+                    if (local_variant := recipe.path / "variants.yaml").exists():
+                        variants.append(local_variant)
 
-                    variants: rb.VariantConfig = global_variants
-
-                    if local_variants_path.exists():
-                        local_variants = rb.VariantConfig.from_file(local_variants_path)
-                        variants = global_variants.merge(local_variants)
-
-                    # rendering recipe
-                    rendered_variants = recipe_s0.render(variants, render_config)
-
-                    built_package_names = []
-                    for variant in rendered_variants:
-                        # py-rattler-build streams its own progress to the
-                        # terminal, so no spinner is wrapped around it here.
-                        result = variant.run_build(
-                            tool_config,
-                            channels=rattler_channels,
-                            output_dir=rattler_output_dir,
+                    with sandboxed_env(whitelisted_env):
+                        cmd = (
+                            rattler_build_cmd
+                            + rattler_args
+                            + ["--recipe", str(recipe.path / "recipe.yaml")]
+                            + [
+                                item
+                                for variant in variants
+                                for item in ("--variant-config", str(variant))
+                            ]
+                            + ["--output-dir", str(rattler_output_dir)]
                         )
-                        built_package_names.extend(
-                            Path(p).name for p in result.packages
+                        run(
+                            cmd,
+                            live=live_logs,
+                            status="Building recipe...",
                         )
 
         logger.info(

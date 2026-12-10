@@ -107,6 +107,19 @@ def sandboxed_env(env):
         os_environ.update(orig)
 
 
+@contextlib.contextmanager
+def _suspend_live_display(enabled):
+    live = progress_display.live
+    was_started = enabled and live.is_started
+    if was_started:
+        live.stop()
+    try:
+        yield
+    finally:
+        if was_started:
+            live.start(refresh=True)
+
+
 def run(
     cmds: list[str],
     env: dict[str, str] | None = None,
@@ -187,26 +200,30 @@ def run(
         bufsize=4,
         **kwargs,
     ) as proc:
-        # Start threads reading stdout/stderr and pushing it into queue q
-        out_thread = Thread(target=pushqueue, args=(logq, proc.stdout))
-        err_thread = Thread(target=pushqueue, args=(logq, proc.stderr))
-        out_thread.daemon = True  # Do not wait for these threads to terminate
-        err_thread.daemon = True
-        out_thread.start()
-        err_thread.start()
+        # Start threads reading captured streams and pushing them into queue q.
+        pipes = [pipe for pipe in (proc.stdout, proc.stderr) if pipe is not None]
+        threads = [Thread(target=pushqueue, args=(logq, pipe)) for pipe in pipes]
+        for thread in threads:
+            thread.daemon = True  # Do not wait for these threads to terminate
+            thread.start()
 
         def handle_output(output_lines):
             try:
-                for _ in range(2):  # Run until we've got both `None` tokens
+                for _ in threads:  # Run until every captured stream has closed
                     for pipe, line in iter(logq.get, None):
                         line = redact_secrets(line.decode(errors="replace").rstrip())
                         output_lines.append(line)
                         if live:
                             if pipe == proc.stdout:
-                                prefix = "OUT"
+                                stream = "OUT"
                             else:
-                                prefix = "ERR"
-                            mylogger.log(loglevel, "(%s) %s", prefix, line)
+                                stream = "ERR"
+                            mylogger.log(
+                                loglevel,
+                                "%s",
+                                line,
+                                extra={"bioconda_subprocess_stream": stream},
+                            )
             except Exception:
                 proc.kill()
                 proc.wait()
