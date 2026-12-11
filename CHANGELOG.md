@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.4.4](https://github.com/bioconda/bioconda-utils/compare/v5.4.3...v5.4.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* use Rattler for Docker runtime dependency resolution ([#1179](https://github.com/bioconda/bioconda-utils/issues/1179)) ([a4228be](https://github.com/bioconda/bioconda-utils/commit/a4228be56869379f8910c0435ac660a856be7db2))
+
 ## [5.4.3](https://github.com/bioconda/bioconda-utils/compare/v5.4.2...v5.4.3) (2026-12-11)
 
 
