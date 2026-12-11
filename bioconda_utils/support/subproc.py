@@ -14,6 +14,7 @@ import fnmatch
 import logging
 import os
 import queue
+import re
 import subprocess as sp
 from collections import deque
 from collections.abc import Sequence
@@ -23,6 +24,16 @@ from typing import Any
 from .logsetup import progress_display
 
 logger = logging.getLogger(__name__)
+
+# CSI/OSC escape sequences emitted by colored child processes. Rich treats
+# terminal-compatible output as a TTY even when stdout is a pipe, so tools such
+# as anaconda-client can interleave these codes with a secret (for example
+# while highlighting parts of a token).
+_ANSI_ESCAPE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)"
+    r"|\x1b[@-Z\\-_]"
+)
 
 
 ENV_VAR_WHITELIST = [
@@ -168,7 +179,6 @@ def run(
         # A single secret passed as a bare string: wrap it so it is redacted
         # as a whole instead of being iterated character by character.
         secrets = [secrets]
-    active_secrets = secrets
 
     def pushqueue(out, pipe):
         """Reads from a pipe and pushes into a queue, pushing "None" to
@@ -178,12 +188,22 @@ def run(
         out.put(None)  # End-of-data-token
 
     def redact_secrets(arg: str) -> str:
-        """Redacts secrets in **arg**"""
-        if active_secrets:
-            for mitem in active_secrets:
-                if mitem:
-                    arg = arg.replace(mitem, "<hidden>")
-        return arg
+        """Redacts secrets in **arg**, including ANSI-colored secrets.
+
+        Child processes may colorize parts of a secret while highlighting
+        output. Match against the ANSI-stripped text; if that finds a secret,
+        log the stripped, redacted text instead so no escape sequence can
+        split the secret past the replacement.
+        """
+        if not secrets:
+            return arg
+        stripped = _ANSI_ESCAPE.sub("", arg)
+        redacted = stripped
+        for secret in secrets:
+            if secret:
+                redacted = redacted.replace(secret, "<hidden>")
+                arg = arg.replace(secret, "<hidden>")
+        return redacted if redacted != stripped else arg
 
     log_cmd = " ".join(redact_secrets(arg) for arg in cmds)
 
