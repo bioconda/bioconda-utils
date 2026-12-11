@@ -75,7 +75,9 @@ RUN . /opt/conda/etc/profile.d/conda.sh && conda activate base && \
     '/^conda([><!=~ ].+)?$/p' \
     /opt/bioconda-utils/bioconda_utils-requirements.txt \
     | xargs -r conda install --yes && \
-    conda install --yes --file /opt/bioconda-utils/bioconda_utils-requirements.txt && \
+    # Use Rattler for the runtime solve to avoid slow libmamba retries while
+    # updating Python and the rest of the anvil base environment.
+    conda install --yes --solver rattler --file /opt/bioconda-utils/bioconda_utils-requirements.txt && \
     conda clean --yes --index --tarballs && \
     # Find files that are not already in group "lucky" and change their group and mode.
     find /opt/conda \
