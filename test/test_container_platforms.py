@@ -914,3 +914,49 @@ def test_utils_run_rejects_removed_redacted_secrets_kwarg():
     # which rejects it instead of silently skipping redaction.
     with pytest.raises(TypeError):
         run(["echo", "hello"], redacted_secrets=["s3cret"])
+
+
+def test_utils_run_redacts_secret_split_by_ansi(caplog):
+    token = "bi-0123456789abcdef0123456789abcdef"
+    colored_token = (
+        f"\x1b[32m{token[:3]}\x1b[0m"
+        f"\x1b[93m{token[3:20]}\x1b[0m"
+        f"\x1b[1m{token[20:]}\x1b[0m"
+    )
+    script = f"print('anaconda --verbose -t {colored_token} upload pkg')"
+
+    with caplog.at_level(logging.INFO):
+        run([sys.executable, "-c", script], secrets=[token], live=True)
+
+    assert token not in caplog.text
+    assert "\x1b" not in caplog.text
+    assert "anaconda --verbose -t <hidden> upload pkg" in caplog.text
+
+
+@pytest.mark.parametrize("explicit_token", [None, "explicit-test-token"])
+def test_anaconda_upload_passes_token_in_plain_child_environment(
+    monkeypatch, tmp_path, explicit_token
+):
+    package = tmp_path / "example-1.0-0.conda"
+    package.write_bytes(b"")
+    monkeypatch.setenv("ANACONDA_TOKEN", "ci-test-token")
+    monkeypatch.setenv("BINSTAR_API_TOKEN", "inherited-test-token")
+    monkeypatch.setenv("ANACONDA_API_TOKEN", "another-test-token")
+    upload_run = Mock()
+    monkeypatch.setattr(upload, "run", upload_run)
+
+    assert upload.anaconda_upload(package, token=explicit_token, label="test")
+
+    token = explicit_token or "ci-test-token"
+    upload_run.assert_called_once_with(
+        ["anaconda", "upload", str(package), "--label", "test"],
+        env={
+            **os.environ,
+            "BINSTAR_API_TOKEN": token,
+            "NO_COLOR": "1",
+            "TTY_COMPATIBLE": "0",
+        },
+        secrets=[token],
+        stdin=sp.DEVNULL,
+    )
+    assert os.environ["BINSTAR_API_TOKEN"] == "inherited-test-token"
