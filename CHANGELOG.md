@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.4.3](https://github.com/bioconda/bioconda-utils/compare/v5.4.2...v5.4.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* keep Anaconda upload tokens out of logs ([#1178](https://github.com/bioconda/bioconda-utils/issues/1178)) ([254bb97](https://github.com/bioconda/bioconda-utils/commit/254bb97374b6cd1fb089fab46fbf60907e749fbe))
+
 ## [5.4.2](https://github.com/bioconda/bioconda-utils/compare/v5.4.1...v5.4.2) (2026-12-09)
 
 
