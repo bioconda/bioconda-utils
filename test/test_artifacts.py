@@ -333,3 +333,23 @@ def test_upload_pr_artifacts_uses_archive_platform_not_filename(monkeypatch, tmp
 
     assert result == artifacts.UploadResult.FAILURE
     assert uploaded_sources == []
+
+
+@pytest.mark.parametrize(
+    ("platform", "suffix"),
+    [
+        (ContainerPlatform.LINUX_AMD64, ""),
+        (ContainerPlatform.LINUX_ARM64, "-arm64"),
+    ],
+)
+def test_image_archive_round_trip(platform, suffix):
+    package = _types.PkgBuildRef("my-tool", "1.2", "h123_0")
+    ref = _types.local_mulled_image_ref(package, platform)
+    filename = artifacts.image_archive_filename(ref)
+    assert filename == f"my-tool---1.2--h123_0{suffix}.tar.gz"
+    assert (
+        artifacts._canonical_image_ref(
+            Path(filename), platform, BIOCONTAINERS, label=None
+        )
+        == "quay.io/biocontainers/my-tool:1.2--h123_0"
+    )

@@ -49,13 +49,13 @@ one:
 """)
 
 
-# Skip mulled_build_and_test on default since these tests call mulled-build directly.
+# Disable container tests by default since these tests call mulled-build directly.
 @pytest.fixture
 def build_pkg(request):
     """Build test packages and remove every registered output afterward."""
     registered_packages = set()
 
-    def _build_pkg(recipe, mulled_build_and_test=False, docker_builder=None):
+    def _build_pkg(recipe, container_test=False, docker_builder=None):
         r = Recipes(recipe, from_string=True)
         r.write_recipes()
         recipe_dir = r.recipe_dirs["one"]
@@ -79,7 +79,7 @@ def build_pkg(request):
             rattler_output_dir=rattler_output_dir,
             force=True,
             pkg_paths=pkg_paths,
-            mulled_build_and_test=mulled_build_and_test,
+            container_test=container_test,
             docker_builder=docker_builder,
         )
         return built_packages

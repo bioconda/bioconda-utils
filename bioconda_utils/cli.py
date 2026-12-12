@@ -563,10 +563,25 @@ def build(
             help="Conda package subdirectory to build. Requires --docker.",
         ),
     ] = None,
-    mulled_build_and_test: Annotated[
+    container_test: Annotated[
         bool,
         typer.Option(
-            "--mulled-build-and-test",
+            "--container-test",
+            help="Run package tests in a container without requiring a reusable image.",
+        ),
+    ] = False,
+    container_export: Annotated[
+        Path | None,
+        typer.Option(
+            "--container-export",
+            file_okay=False,
+            help="Build and test images, then save Docker archives in this directory.",
+        ),
+    ] = None,
+    container_build: Annotated[
+        bool,
+        typer.Option(
+            "--container-build",
             help="Build a mulled container for the package and run the recipe's tests inside it.",
         ),
     ] = False,
@@ -688,13 +703,6 @@ def build(
             "--disable-live-logs", help="Disable live logging during the build process"
         ),
     ] = False,
-    presolved_mulled_build_and_test: Annotated[
-        bool,
-        typer.Option(
-            "--presolved-mulled-build-and-test/--no-presolved-mulled-build-and-test",
-            help="Use the pre-solved mulled build-and-test path.",
-        ),
-    ] = True,
     no_fast_resolve: Annotated[
         bool,
         typer.Option(
@@ -734,6 +742,10 @@ def build(
     _setup_runtime(loglevel, logfile, logfile_level, threads=threads)
     target_platform = _container_platform_for_build(platform, docker)
     parsed_upload_target = _parse_quay_upload_target(container_upload_target)
+    if container_test and (container_build or container_export or parsed_upload_target):
+        raise typer.BadParameter(
+            "--container-test cannot be combined with image build, export or upload."
+        )
     image_records_dir = _resolve_image_records_dir(
         image_records_dir, parsed_upload_target
     )
@@ -798,7 +810,7 @@ def build(
         cfg,
         recipes,
         force=force,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
         docker_builder=docker_builder,
         anaconda_upload=anaconda_upload,
         mulled_upload_target=parsed_upload_target,
@@ -815,7 +827,8 @@ def build(
         live_logs=not disable_live_logs,
         exclude=exclude,
         subdag_depth=subdag_depth,
-        presolved_mulled_build_and_test=presolved_mulled_build_and_test,
+        container_build=container_build,
+        container_export=container_export,
         fast_resolve=not no_fast_resolve,
         target_platform=target_platform,
         image_records_dir=image_records_dir,
@@ -1872,7 +1885,7 @@ def handle_merged_pr(
             platform=fallback_build_platform,
             anaconda_upload=not dry_run,
             container_upload_target=parsed_upload_target if not dry_run else None,
-            mulled_build_and_test=True,
+            container_build=True,
             image_records_dir=image_records_dir,
             use_existing_auth=use_existing_auth,
         )

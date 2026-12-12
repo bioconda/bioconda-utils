@@ -4,11 +4,14 @@ Package Builder
 
 from __future__ import annotations
 
+import gzip
 import itertools
 import logging
 import os
 import shutil
 import subprocess as sp
+import tempfile
+import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -44,6 +47,7 @@ from ._types import (
     RecipePath,
     container_platform_is_native,
     container_platform_to_package_subdir,
+    local_mulled_image_ref,
     native_container_platform,
 )
 from .conda.conda_build_bridge import (
@@ -59,6 +63,7 @@ from .conda.recipes import (
 )
 from .conda.repodata import RepoData
 from .containers import docker_utils, pkg_test, upload
+from .containers.artifacts import image_archive_filename
 from .containers.container_manifests import write_image_record
 from .recipes import BuildSystem, get_package_paths
 from .support.logsetup import format_recipes
@@ -90,6 +95,59 @@ def mulled_image_metadata(
         pkg_ref=pkg_ref,
         target_platform=target_platform or native_container_platform(),
     )
+
+
+def _test_container(
+    path: Path,
+    *,
+    require_image: bool,
+    base_image: str,
+    conda_image: str,
+    live_logs: bool,
+    target_platform: ContainerPlatform | None,
+) -> MulledImage | None:
+    """Use a temporary container for native tests when no image is needed."""
+    if not require_image and container_platform_is_native(target_platform):
+        try:
+            result = pkg_test.test_package_in_temporary_container(
+                path,
+                base_image=base_image,
+                conda_image=conda_image,
+                live_logs=live_logs,
+            )
+            # If host-side dependency resolution fails, retry with mulled-build.
+            if result is not None:
+                return None
+        except (OSError, RuntimeError, ValueError, sp.CalledProcessError) as exc:
+            logger.info(
+                "Pre-solved test failed (%s), falling back to mulled-build", exc
+            )
+    pkg_test.build_and_test_mulled_image(
+        path,
+        base_image=base_image,
+        conda_image=conda_image,
+        live_logs=live_logs,
+        target_platform=target_platform,
+    )
+    return mulled_image_metadata(pkg_test.get_image_name(path), target_platform)
+
+
+def export_container(image: MulledImage, directory: Path) -> None:
+    """Save a built image using the filename expected by handle-merged-pr."""
+    ref = local_mulled_image_ref(image.pkg_ref, image.target_platform)
+    directory.mkdir(parents=True, exist_ok=True)
+    archive = directory / image_archive_filename(ref)
+    logger.info("Saving %s to %s", ref, archive)
+    # Keep incomplete archives out of the artifact glob, even on write errors.
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        pending = Path(tmp) / "image.gz"
+        with sp.Popen(["docker", "save", ref], stdout=sp.PIPE) as process:
+            assert process.stdout is not None
+            with gzip.open(pending, "wb", compresslevel=zlib.Z_BEST_SPEED) as output:
+                shutil.copyfileobj(process.stdout, output)
+            if process.wait():
+                raise sp.CalledProcessError(process.returncode, process.args)
+        pending.replace(archive)
 
 
 def conda_build_purge() -> None:
@@ -141,7 +199,7 @@ def build(
     force: bool,
     channels: Sequence[Channel],
     pkg_paths: list[Path] | None = None,
-    mulled_build_and_test: bool = True,
+    container_test: bool = True,
     docker_builder: docker_utils.RecipeBuilder | None = None,
     raise_error: bool = False,
     linter: lint.Linter | None = None,
@@ -150,10 +208,8 @@ def build(
     dag: nx.DiGraph | None = None,
     skiplist_leaves: bool = False,
     live_logs: bool = True,
-    presolved_mulled_build_and_test: bool = True,
-    mulled_upload_target: QuayUploadTarget | None = None,
+    container_build: bool = False,
     target_platform: ContainerPlatform | None = None,
-    use_existing_auth: bool = False,
 ) -> BuildResult:
     """
     Build a single recipe for a single env
@@ -165,8 +221,7 @@ def build(
       rattler_output_dir: Path to directory rattler recipes will be built to
       force: Whether to force building packages even if they already exist
       pkg_paths: List of paths to expected packages
-      mulled_build_and_test: Build the mulled container and run the recipe's
-        tests inside it (wraps `mulled-build build-and-test`).
+      container_test: Run package tests in a container, which may be temporary.
       channels: Explicit channels for dependency resolution, highest priority first.
       docker_builder : docker_utils.RecipeBuilder object
         Use this docker builder to build the recipe, copying over the built
@@ -180,8 +235,7 @@ def build(
         mulled container. None uses the native platform.
       skiplist_leaves: If True, blacklist leaf packages that fail to build
       live_logs: If True, enable live logging during the build process
-      use_existing_auth: Use existing Docker/skopeo registry auth when no
-        QUAY_LOGIN or QUAY_OAUTH_TOKEN is configured.
+      container_build: Require a reusable image even for native tests.
     """
     if record_build_failure and not dag:
         raise ValueError("record_build_failure requires dag to be set")
@@ -381,71 +435,32 @@ def build(
     finally:
         report_resources(f"Finished build for {recipe}", docker_builder is not None)
 
-    if mulled_build_and_test:
-        logger.info("BUILD AND TEST START via mulled-build %s", recipe)
+    if container_test or container_build:
+        logger.info("CONTAINER TEST START %s", recipe)
         mulled_images: list[MulledImage] = []
-        # Use pre-solved test env unless we need the mulled-build image for upload
         for pkg_path in pkg_paths:
-            use_temporary_test_container = (
-                presolved_mulled_build_and_test
-                and not mulled_upload_target
-                and container_platform_is_native(target_platform)
-            )
-            built_mulled_image = False
             try:
                 report_resources(
-                    f"Starting mulled build for {pkg_path} on {target_platform or 'native'}"
+                    f"Starting container test for {pkg_path} on {target_platform or 'native'}"
                 )
-                if use_temporary_test_container:
-                    try:
-                        result = pkg_test.test_package_in_temporary_container(
-                            pkg_path,
-                            base_image=base_image,
-                            conda_image=mulled_conda_image,
-                            live_logs=live_logs,
-                        )
-                    except (
-                        OSError,
-                        RuntimeError,
-                        ValueError,
-                        sp.CalledProcessError,
-                    ) as exc:
-                        # A failure in the faster pre-solved path is recoverable:
-                        # retry through mulled-build before failing the recipe.
-                        logger.info(
-                            "Pre-solved test failed (%s), falling back to mulled-build",
-                            exc,
-                        )
-                        result = None
-                    if result is None:
-                        pkg_test.build_and_test_mulled_image(
-                            pkg_path,
-                            base_image=base_image,
-                            conda_image=mulled_conda_image,
-                            live_logs=live_logs,
-                            target_platform=target_platform,
-                        )
-                        built_mulled_image = True
-                else:
-                    pkg_test.build_and_test_mulled_image(
-                        pkg_path,
-                        base_image=base_image,
-                        conda_image=mulled_conda_image,
-                        live_logs=live_logs,
-                        target_platform=target_platform,
-                    )
-                    built_mulled_image = True
+                image = _test_container(
+                    pkg_path,
+                    require_image=container_build,
+                    base_image=base_image,
+                    conda_image=mulled_conda_image,
+                    live_logs=live_logs,
+                    target_platform=target_platform,
+                )
+                if image is not None:
+                    mulled_images.append(image)
             except sp.CalledProcessError:
                 logger.error("TEST FAILED: %s", recipe)
                 return BuildResult(False, None)
             finally:
                 report_resources(
-                    f"Finished mulled build for {pkg_path} on {target_platform or 'native'}"
+                    f"Finished container test for {pkg_path} on {target_platform or 'native'}"
                 )
             logger.info("TEST SUCCESS %s", recipe)
-            if built_mulled_image:
-                image_spec = pkg_test.get_image_name(pkg_path)
-                mulled_images.append(mulled_image_metadata(image_spec, target_platform))
         return BuildResult(True, mulled_images)
 
     return BuildResult(True, None)
@@ -621,7 +636,7 @@ def build_recipes(
     recipe_folder: Path,
     config: Config,
     recipes: list[RecipePath],
-    mulled_build_and_test: bool = True,
+    container_test: bool = True,
     force: bool = False,
     docker_builder: docker_utils.RecipeBuilder | None = None,
     label: str | None = None,
@@ -639,7 +654,8 @@ def build_recipes(
     live_logs: bool = True,
     exclude: list[str] | None = None,
     subdag_depth: int | None = None,
-    presolved_mulled_build_and_test: bool = True,
+    container_build: bool = False,
+    container_export: Path | None = None,
     fast_resolve: bool = True,
     target_platform: ContainerPlatform | None = None,
     image_records_dir: Path | None = None,
@@ -654,12 +670,13 @@ def build_recipes(
       packages: Glob indicating which packages should be considered. Note that packages
         matching the glob will still be filtered out by any blacklists
         specified in the config.
-      mulled_build_and_test: If true, build the mulled container and run the
-        recipe's tests inside it.
+      container_test: Run package tests in a container, which may be temporary.
       force: If true, build the recipe even though it would otherwise be filtered out.
       docker_builder: If specified, use to build all recipes
       label: If specified, use to label uploaded packages on anaconda. Default is "main" label.
       anaconda_upload: If true, upload the package(s) to anaconda.org.
+      container_build: Require a reusable image for each package.
+      container_export: Save tested images as Docker archives in this directory.
       mulled_upload_target: If specified, upload the mulled docker image to the given target
         on quay.io.
       check_channels: Channels to check to see if packages already exist in them.
@@ -748,6 +765,13 @@ def build_recipes(
     built_recipes: list[RecipePath] = []
     skipped_recipes: list[RecipePath] = []
     failed_uploads: list[Path] = []
+
+    # PR jobs export images for a later trusted upload without a registry target.
+    require_image = (
+        container_build
+        or container_export is not None
+        or mulled_upload_target is not None
+    )
 
     for recipe, name in recipe_jobs:
         platform = (
@@ -854,7 +878,7 @@ def build_recipes(
             rattler_output_dir=rattler_output_dir,
             force=force,
             pkg_paths=pkg_paths,
-            mulled_build_and_test=mulled_build_and_test,
+            container_test=container_test,
             channels=config.channels,
             docker_builder=docker_builder,
             linter=linter,
@@ -863,10 +887,8 @@ def build_recipes(
             record_build_failure=record_build_failures,
             skiplist_leaves=skiplist_leaves,
             live_logs=live_logs,
-            presolved_mulled_build_and_test=presolved_mulled_build_and_test,
-            mulled_upload_target=mulled_upload_target,
+            container_build=require_image,
             target_platform=target_platform,
-            use_existing_auth=use_existing_auth,
         )
 
         if not res.success:
@@ -875,6 +897,9 @@ def build_recipes(
                 skip_dependent[pkg].append(recipe)
         else:
             built_recipes.append(recipe)
+            if container_export is not None:
+                for image in res.mulled_images or []:
+                    export_container(image, container_export)
             if anaconda_upload:
                 for pkg in pkg_paths:
                     if not upload.anaconda_upload(pkg, label=label):

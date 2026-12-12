@@ -38,7 +38,22 @@ from bioconda_utils.containers.upload import (
 
 logger = logging.getLogger(__name__)
 
-IMAGE_RE = re.compile(r"(.+)(?::|%3A|---)(.+)\.tar\.gz$")
+# GitHub Actions rejects colons in archive filenames. Older artifacts may
+# contain a literal or URL-encoded colon instead of the GitHub-safe separator.
+_IMAGE_TAG_SEPARATOR = "---"
+IMAGE_RE = re.compile(rf"(.+)(?::|%3A|{_IMAGE_TAG_SEPARATOR})(.+)\.tar\.gz$")
+
+
+def image_archive_filename(ref: str) -> str:
+    """Encode a tagged local image for the merged-PR artifact reader.
+
+    Drop the registry and namespace because the upload job supplies its own
+    destination. Keep the platform suffix until the reader inspects the image.
+    """
+    name, tag = ref.rsplit("/", 1)[-1].split(":", 1)
+    return f"{name}{_IMAGE_TAG_SEPARATOR}{tag}.tar.gz"
+
+
 # GitHub Actions artifact names are external workflow labels derived from, but
 # not identical to, conda package subdirs. Most package subdirs use
 # f"{platform}-packages"; these exceptions keep compatibility with historical

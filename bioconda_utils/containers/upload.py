@@ -118,7 +118,7 @@ def mulled_upload(
         f"quay.io/{quay_target}/{image.name}:{image.version}--{image.build_string}"
     )
     # mulled-build tags the local image under the canonical biocontainers
-    # namespace (see pkg_test.mulled_build_and_test), regardless of the upload
+    # namespace (see pkg_test.build_and_test_mulled_image), regardless of the upload
     # target. local_mulled_image_ref is the shared source of truth for that ref;
     # the registry destination (canonical_ref) keeps the requested target namespace.
     local_ref = local_mulled_image_ref(image, target_platform)
