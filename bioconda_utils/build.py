@@ -115,7 +115,7 @@ def _test_container(
                 conda_image=conda_image,
                 live_logs=live_logs,
             )
-            # A completed test needs no image. A missing spec falls through to mulled-build.
+            # If host-side dependency resolution fails, retry with mulled-build.
             if result is not None:
                 return None
         except (OSError, RuntimeError, ValueError, sp.CalledProcessError) as exc:
