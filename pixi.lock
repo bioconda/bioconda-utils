@@ -133,6 +133,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/pydantic-core-2.50.5-py313ha296275_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/pygit2-1.21.0-py313hd42f317_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/pynacl-1.6.2-py311h2d59bce_6.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/pyrefly-1.5.3-hf19af3b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.13.18-hf47f18c_101_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/pyyaml-6.0.3-py313h2af15c8_4.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/rattler-build-0.81.0-hf01adef_1.conda
@@ -434,6 +435,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pydantic-core-2.50.5-py313h568d67c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pygit2-1.21.0-py313he745173_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pynacl-1.6.2-py311h86be75f_6.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pyrefly-1.5.3-h328a733_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.13.18-hd0fdf85_101_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pyyaml-6.0.3-py313hd50f550_4.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/rattler-build-0.81.0-hc342849_1.conda
@@ -913,6 +915,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/pydantic-core-2.50.5-py313hfadb64b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/pygit2-1.21.0-py313h59c5ce2_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/pynacl-1.6.2-py311ha2d4ab6_6.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/pyrefly-1.5.3-ha493ad3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/python-3.13.18-hb2b8c3f_101_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/pyyaml-6.0.3-py313h4555ddc_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/rattler-build-0.81.0-h063bc13_1.conda
@@ -1226,6 +1229,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pydantic-core-2.50.5-py313heb56b3c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pygit2-1.21.0-py313hc40f5ef_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pynacl-1.6.2-py311hef1d627_6.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyrefly-1.5.3-h4140662_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.13.18-h7ab1b9b_101_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyyaml-6.0.3-py313h0984dbd_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/rattler-build-0.81.0-hab7db58_1.conda
@@ -2838,6 +2842,19 @@ packages:
   run_exports: {}
   size: 2337744
   timestamp: 1795442229737
+- conda: https://conda.anaconda.org/conda-forge/linux-64/pyrefly-1.5.3-hf19af3b_0.conda
+  sha256: 1d003fc563cd9a8fa49d953351680077ea0cb80196f3e340d94063d2af49791d
+  md5: 21acee6f25e2a8d42a1e5f3424054d31
+  depends:
+  - libgcc >=15
+  - __glibc >=2.17,<3.0.a0
+  constrains:
+  - __glibc >=2.17
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 14133780
+  timestamp: 1796836569331
 - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.13.18-hf47f18c_101_cp313.conda
   build_number: 101
   sha256: 476704d22ff735761f426b342a746f006b227393e3540a384140282f8b7298a4
@@ -4725,6 +4742,18 @@ packages:
   run_exports: {}
   size: 2333713
   timestamp: 1795442244318
+- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/pyrefly-1.5.3-h328a733_0.conda
+  sha256: 89959ba9c84e9bedbd45c0eeae4ef8ff524d92b92c1fd6884e400f036a11fbee
+  md5: 68ba4fb7f04baa73ca0c3504b22c8bdc
+  depends:
+  - libgcc >=15
+  constrains:
+  - __glibc >=2.17
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 13694203
+  timestamp: 1796836610317
 - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.13.18-hd0fdf85_101_cp313.conda
   build_number: 101
   sha256: e9097b3bf48ccbd3462448ec4152a976bbf1cef1feab048c6f2a17e42284b237
@@ -9017,6 +9046,18 @@ packages:
   run_exports: {}
   size: 2337498
   timestamp: 1795442339230
+- conda: https://conda.anaconda.org/conda-forge/osx-64/pyrefly-1.5.3-ha493ad3_0.conda
+  sha256: bfec58b8b9e6cd7128fd359c72f7c2e9139b742a414e2110b24740853399e4e1
+  md5: f7b327c94ca0a0b5f015c239e0c7490c
+  depends:
+  - __osx >=11.0
+  constrains:
+  - __osx >=11.0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 14091755
+  timestamp: 1796836655745
 - conda: https://conda.anaconda.org/conda-forge/osx-64/python-3.13.18-hb2b8c3f_101_cp313.conda
   build_number: 101
   sha256: a97e0cbeb33dae412685f590bf969ce9d7f88f2bf43dff6502199da9d2547920
@@ -10993,6 +11034,18 @@ packages:
   run_exports: {}
   size: 2334200
   timestamp: 1795442268225
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyrefly-1.5.3-h4140662_0.conda
+  sha256: 7089a6e004fe91bca1b9460d3462b2b72e1b83d296395f22df25aa734b5650c1
+  md5: f2800c70c34f17195dfa46c7d8a56a7a
+  depends:
+  - __osx >=11.0
+  constrains:
+  - __osx >=11.0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 13167985
+  timestamp: 1796836592235
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.13.18-h7ab1b9b_101_cp313.conda
   build_number: 101
   sha256: 132c882d488b6db48d3e4221b82561c562e11be355bba4225000df6e2d0585ec

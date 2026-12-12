@@ -43,16 +43,21 @@ class JinjaSilentUndefined(jinja2.Undefined):
     Python's conversion protocols.
     """
 
-    def _fail_with_undefined_error(self, *args, **kwargs):
+    def _silent(self, *args: Any, **kwargs: Any) -> Any:
+        """Return an empty string: Jinja renders a missing value as nothing.
+
+        Jinja declares these operations as returning ``str``, ``bool`` or
+        ``NoReturn``; the deliberate silence works the same for all of them,
+        so the shared implementation is typed as returning ``Any``.
+        """
         return ""
 
+    _fail_with_undefined_error = _silent
     __add__ = __radd__ = __mul__ = __rmul__ = __div__ = __rdiv__ = __truediv__ = (
         __rtruediv__
     ) = __floordiv__ = __rfloordiv__ = __mod__ = __rmod__ = __pos__ = __neg__ = (
         __call__
-    ) = __getitem__ = __lt__ = __le__ = __gt__ = __ge__ = __pow__ = __rpow__ = (
-        _fail_with_undefined_error
-    )
+    ) = __getitem__ = __lt__ = __le__ = __gt__ = __ge__ = __pow__ = __rpow__ = _silent
 
     def __int__(self):
         raise jinja2.UndefinedError(self._undefined_message)
@@ -206,7 +211,8 @@ def load_conda_build_config(
         str(pinnings),
         str(packaged_config),
     ]
-    variant_config_files = getattr(config, "variant_config_files", None) or []
+    # Config initializes this dynamically; require it even though its type omits it.
+    variant_config_files = cast(Any, config).variant_config_files or []
     for config_file in chain(config.exclusive_config_files, variant_config_files):
         if not Path(config_file).exists():
             raise FileNotFoundError(
@@ -235,7 +241,8 @@ def get_conda_build_config_files(config=None):
     # TODO: open PR upstream for conda-build to support multiple exclusive_config_files
     for file_path in config.exclusive_config_files or []:
         yield CondaBuildConfigFile("-e", file_path)
-    for file_path in config.variant_config_files or []:
+    # Config initializes this dynamically; require it even though its type omits it.
+    for file_path in cast(Any, config).variant_config_files or []:
         yield CondaBuildConfigFile("-m", file_path)
 
 

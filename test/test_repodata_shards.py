@@ -12,12 +12,14 @@ import zstandard
 from bioconda_utils._types import Channel, Config, PackageSubdir
 from bioconda_utils.conda import fetch, repodata, shards
 from bioconda_utils.conda.fetch import FetchRequest
-from bioconda_utils.conda.repodata import RepoData
+from bioconda_utils.conda.repodata import PackageQuery, RepoData
 from bioconda_utils.conda.shards import ShardClient
 
 
 def _pack_shard(data):
-    return zstandard.ZstdCompressor().compress(msgpack.packb(data))
+    packed = msgpack.packb(data)
+    assert packed is not None
+    return zstandard.ZstdCompressor().compress(packed)
 
 
 def index_url(repository, channel, subdir="noarch"):
@@ -210,30 +212,39 @@ def test_shards_share_sql_filters_and_do_not_download_full_repodata(
     )
     loads = fallback(repository, monkeypatch, [])
     rows = list(
-        repository.get_package_data(
-            ["name", "version", "depends", "channel", "subdir"],
-            channels=Channel("high"),
-            name="example",
-            version=[1],
-            build_number=[0],
+        repository.get_packages(
+            PackageQuery(
+                channels=(Channel("high"),),
+                names=("example",),
+                versions=("1",),
+                build_numbers=(0,),
+            )
         )
     )
     assert len(rows) == 1
     assert rows[0].name == "example"
     assert rows[0].version == "1"
-    assert rows[0].depends == ["zlib"]
-    assert rows[0].channel == "high"
+    assert rows[0].depends == ("zlib",)
+    assert rows[0].channel == Channel("high")
     assert rows[0].subdir == "noarch"
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == [
         "1",
         "2",
     ]
     assert (
-        repository.get_package_data(channels=Channel("high"), name="missing") is False
+        repository.has_package(
+            PackageQuery(channels=(Channel("high"),), names=("missing",))
+        )
+        is False
     )
-    assert repository.get_package_data("name", channels=Channel("high"), name=[]) == []
+    assert (
+        repository.get_package_names(
+            PackageQuery(channels=(Channel("high"),), names=())
+        )
+        == []
+    )
     assert len(requests) == 2
     assert loads == []
 
@@ -258,12 +269,22 @@ def test_repeated_names_and_shared_shards_do_not_duplicate_results(
 
     # Exercise both downloads and subsequent cache hits; retain distinct versions.
     for _ in range(2):
-        rows = repository.get_package_data(
-            ["name", "version"],
-            channels=Channel("high"),
-            name=["example", "example", "other", "other"],
+        rows = repository.get_packages(
+            PackageQuery(
+                channels=(Channel("high"),),
+                names=(
+                    "example",
+                    "example",
+                    "other",
+                    "other",
+                ),
+            )
         )
-        assert sorted(rows) == [("example", "1"), ("example", "2"), ("other", "1")]
+        assert sorted((row.name, row.version) for row in rows) == [
+            ("example", "1"),
+            ("example", "2"),
+            ("other", "1"),
+        ]
     assert len(requests) == (2 if shared_shard else 3)
     assert len(requests) == len(set(requests))
 
@@ -285,7 +306,10 @@ def test_failed_shards_fall_back_once_and_preserve_channel_order(
     loads = fallback(repository, monkeypatch, [record(version="fallback")])
     expected = ["fallback", "low"] if broken_channel == "high" else ["high", "fallback"]
     for _ in range(2):
-        assert repository.get_package_data("version", name="example") == expected
+        assert (
+            repository.get_package_versions(PackageQuery(names=("example",)))
+            == expected
+        )
     assert loads == [(broken_channel, "noarch")]
     assert requests.count(broken_url) == 1
     assert len(caplog.records) == 1
@@ -301,8 +325,14 @@ def test_partial_package_failure_replaces_repository_without_duplicates(
     set_index(repository, bodies, example="good", other="bad")
     set_shard(repository, bodies, [record()], shard_hash="good")
     loads = fallback(repository, monkeypatch, [record(), record(name="other")])
-    assert repository.get_package_data(
-        "name", channels=Channel("high"), name=["example", "other"]
+    assert repository.get_package_names(
+        PackageQuery(
+            channels=(Channel("high"),),
+            names=(
+                "example",
+                "other",
+            ),
+        )
     ) == ["example", "other"]
     assert loads == [("high", "noarch")]
 
@@ -317,8 +347,8 @@ def test_failed_indexes_warn_once_and_fall_back(sharded, monkeypatch, caplog, fa
     bodies[url] = failure
     loads = fallback(repository, monkeypatch, [record()])
     for _ in range(2):
-        assert repository.get_package_data(
-            "name", channels=Channel("high"), name="example"
+        assert repository.get_package_names(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["example"]
     assert requests == [url]
     assert loads == [("high", "noarch")]
@@ -343,8 +373,8 @@ def test_batch_download_failure_warns_once_and_backs_off(sharded, monkeypatch, c
     monkeypatch.setattr(shards, "fetch", fail_shards)
     fallback(repository, monkeypatch, [record()])
     for _ in range(2):
-        assert repository.get_package_data(
-            "name", channels=Channel("high"), name="example"
+        assert repository.get_package_names(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["example"]
     assert len(batches) == 1
     assert len(caplog.records) == 1
@@ -358,15 +388,27 @@ def test_failed_shard_retry_keeps_successful_siblings(sharded, monkeypatch, capl
     set_shard(repository, bodies, [record()], shard_hash="good")
     loads = fallback(repository, monkeypatch, [record(), record(name="other")])
     for _ in range(2):
-        assert repository.get_package_data(
-            "name", channels=Channel("high"), name=["example", "other"]
+        assert repository.get_package_names(
+            PackageQuery(
+                channels=(Channel("high"),),
+                names=(
+                    "example",
+                    "other",
+                ),
+            )
         ) == ["example", "other"]
     assert len(caplog.records) == 1
     bad_url = next(iter(ShardClient._package_shards_unavailable))
     ShardClient._package_shards_unavailable[bad_url] -= datetime.timedelta(minutes=6)
     set_shard(repository, bodies, [record(name="other")], shard_hash="bad")
-    assert repository.get_package_data(
-        "name", channels=Channel("high"), name=["example", "other"]
+    assert repository.get_package_names(
+        PackageQuery(
+            channels=(Channel("high"),),
+            names=(
+                "example",
+                "other",
+            ),
+        )
     ) == ["example", "other"]
     assert requests.count(bad_url) == 2
     assert len([url for url in requests if url.endswith("/good.msgpack.zst")]) == 1
@@ -384,27 +426,29 @@ def test_unexpected_programming_errors_propagate(sharded, monkeypatch):
 
     monkeypatch.setattr(ShardClient, "_parse_shard_index", broken_parser)
     with pytest.raises(AssertionError, match="programming error"):
-        repository.get_package_data("name", channels=Channel("high"), name="example")
+        repository.get_package_names(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
+        )
 
 
 def test_expired_indexes_and_changed_hashes_refetch(sharded, monkeypatch):
     repository, bodies, requests = sharded
     set_index(repository, bodies, example="old")
     set_shard(repository, bodies, [record(version="old")], shard_hash="old")
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["old"]
     url = index_url(repository, "high")
     ShardClient._shard_index_cache[url].fetched_at -= datetime.timedelta(minutes=16)
     set_index(repository, bodies, example="new")
     set_shard(repository, bodies, [record(version="new")], shard_hash="new")
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["new"]
     assert requests.count(url) == 2
     RepoData.configure_cache(repository.get_cache_dir(), refresh=True)
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["new"]
     assert requests.count(url) == 3
 
@@ -413,14 +457,16 @@ def test_negative_index_cache_expires(sharded, monkeypatch, caplog):
     repository, bodies, requests = sharded
     loads = fallback(repository, monkeypatch, [record()])
     for _ in range(2):
-        assert repository.get_package_data(channels=Channel("high"), name="example")
+        assert repository.has_package(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
+        )
     url = index_url(repository, "high")
     assert requests == [url]
     ShardClient._shards_unavailable[url] -= datetime.timedelta(minutes=6)
     set_index(repository, bodies, example="hash")
     set_shard(repository, bodies, [record(version="sharded")])
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["sharded"]
     assert requests.count(url) == 2
     assert len(loads) == 1
@@ -431,14 +477,14 @@ def test_shard_cache_identity_includes_repository_url(sharded):
     repository, bodies, _ = sharded
     set_index(repository, bodies, example="hash")
     set_shard(repository, bodies, [record(version="first")])
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["first"]
     repository.REPODATA_URL = "https://other.example/{channel}/{subdir}/repodata.json"
     set_index(repository, bodies, example="hash")
     set_shard(repository, bodies, [record(version="second")])
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["second"]
 
 
@@ -517,7 +563,9 @@ def test_http_shards_and_missing_index_fallback(monkeypatch):
         monkeypatch.setattr(RepoData, "platforms", ["noarch"])
         repository = RepoData()
         for _ in range(2):
-            assert repository.get_package_data("version", name="example") == [
+            assert repository.get_package_versions(
+                PackageQuery(names=("example",))
+            ) == [
                 "sharded",
                 "fallback",
             ]
@@ -536,6 +584,6 @@ def test_http_shards_and_missing_index_fallback(monkeypatch):
 
 def test_empty_name_filter_does_not_download(sharded):
     repository, _bodies, requests = sharded
-    assert repository.get_package_data("name", name=[]) == []
-    assert not repository.get_package_data(name=[])
+    assert repository.get_package_names(PackageQuery(names=())) == []
+    assert not repository.has_package(PackageQuery(names=()))
     assert requests == []

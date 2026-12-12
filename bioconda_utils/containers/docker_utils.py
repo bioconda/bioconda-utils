@@ -54,6 +54,7 @@ import tempfile
 from importlib.resources import as_file, files
 from pathlib import Path
 from shlex import quote
+from typing import Any, cast
 
 from packaging.version import Version
 
@@ -387,7 +388,8 @@ class RecipeBuilder:
         # Identify conda-bld directory on the host.
         self.host_conda_bld = Path(conda_build_config.croot)
         # Pass on config to choose wheter to build .tar.bz2 or .conda format.
-        self.conda_pkg_format = conda_build_config.conda_pkg_format or ""
+        # Config initializes this dynamically; require it even though its type omits it.
+        self.conda_pkg_format = cast(Any, conda_build_config).conda_pkg_format or ""
 
         if use_host_conda_bld:
             self.pkg_dir = self.host_conda_bld

@@ -74,7 +74,7 @@ from .aiopipe import (
     UnsupportedUrlScheme,
 )
 from .conda.conda_build_bridge import load_conda_build_config
-from .conda.repodata import RepoData
+from .conda.repodata import PackageQuery, RepoData
 from .githandler import BranchName, GitHandler
 from .githubhandler import GitHubHandler
 from .hosters import Hoster
@@ -330,7 +330,9 @@ class ExcludeOtherChannel(Filter):
         self.channels = channels
         logger.info("Loading package lists for %s", channels)
         channel_data = RepoData()
-        self.other = set(channel_data.get_package_data("name", channels=channels))
+        self.other = set(
+            channel_data.get_package_names(PackageQuery(channels=tuple(channels)))
+        )
 
     def get_info(self) -> str:
         return super().get_info().replace("**channels**", ", ".join(self.channels))
@@ -517,7 +519,7 @@ class CheckPinning(Filter):
         # doesn't exist and needs to be extended to 1.2.11.
         resolved_vers: dict[str, set[str]] = {}
         for var, vers in pinnings.items():
-            avail_vers = RepoData().get_package_data("version", name=var)
+            avail_vers = RepoData().get_package_versions(PackageQuery(names=(var,)))
             if avail_vers:
                 resolved_vers[var] = {
                     avs
@@ -532,14 +534,15 @@ class CheckPinning(Filter):
         # Iterate over extant builds for this recipe at this version and build number
         # It's one for noarch, two if osx and linux are built, more if we have
         # variant pins such as for python.
-        package_data = RepoData().get_package_data(
-            ["build", "depends", "platform"],
-            name=recipe.name,
-            version=recipe.version,
-            build_number=recipe.build_number,
+        package_data = RepoData().get_packages(
+            PackageQuery(
+                names=(recipe.name,),
+                versions=(recipe.version,),
+                build_numbers=(recipe.build_number,),
+            )
         )
-        for _build_id, package_deps, _platform in package_data:
-            for item in package_deps:
+        for record in package_data:
+            for item in record.depends or ():
                 package, _, constraint = item.partition(" ")
                 if not constraint or package not in pinnings:
                     continue

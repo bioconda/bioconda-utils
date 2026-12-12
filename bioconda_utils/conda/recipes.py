@@ -19,10 +19,12 @@ from conda_build import api
 from .._types import (
     Channel,
     ContainerPlatform,
+    PackageSubdir,
+    Subdir,
     container_platform_to_package_subdir,
 )
 from .conda_build_bridge import load_all_meta, load_conda_build_config
-from .repodata import RepoData
+from .repodata import PackageQuery, RepoData
 
 logger = logging.getLogger(__name__)
 
@@ -136,9 +138,13 @@ def _load_platform_metas(recipe: Path, finalize: bool = True, target_platform=No
     return subdir, load_all_meta(recipe, config=config, finalize=finalize)
 
 
-def _meta_subdir(meta):
+def _meta_subdir(meta) -> Subdir:
     # logic extracted from conda_build.variants.bldpkg_path
-    return "noarch" if meta.noarch or meta.noarch_python else meta.config.host_subdir
+    return (
+        "noarch"
+        if meta.noarch or meta.noarch_python
+        else PackageSubdir(meta.config.host_subdir)
+    )
 
 
 def _meta_pkg_key(meta):
@@ -181,23 +187,25 @@ def check_recipe_skippable(
         return True
 
     packages = {_meta_pkg_key(meta) for meta in metas}
-    rendered_subdirs = {_meta_subdir(meta) for meta in metas}
-    queried_subdirs = sorted(rendered_subdirs | {"noarch"})
+    rendered_subdirs: set[Subdir] = {_meta_subdir(meta) for meta in metas}
+    rendered_subdirs.add("noarch")
+    queried_subdirs = tuple(sorted(rendered_subdirs))
     r = RepoData()
     existing_channels = set()
     num_existing_pkg_builds = Counter()
     for name, version, build_number in packages:
         existing_builds = set()
-        for channel, build, subdir in r.get_package_data(
-            ["channel", "build", "subdir"],
-            name=name,
-            version=version,
-            build_number=build_number,
-            channels=check_channels,
-            platform=queried_subdirs,
+        for package in r.get_packages(
+            PackageQuery(
+                names=(name,),
+                versions=(version,),
+                build_numbers=(build_number,),
+                channels=tuple(check_channels),
+                subdirs=queried_subdirs,
+            )
         ):
-            existing_channels.add(channel)
-            existing_builds.add((build, subdir))
+            existing_channels.add(package.channel)
+            existing_builds.add((package.build, package.subdir))
         for build, subdir in existing_builds:
             num_existing_pkg_builds[(name, version, build_number, subdir)] += 1
     if num_existing_pkg_builds == Counter():
@@ -234,21 +242,26 @@ def _filter_existing_packages(metas, check_channels: list[Channel]):
 
     r = RepoData()
     for pkg_key, build_meta in key_build_meta.items():
-        target_subdirs = {pkg_build[0] for pkg_build in build_meta}
-        queried_subdirs = sorted(target_subdirs | {"noarch"})
-        existing_rows = list(
-            r.get_package_data(
-                ["channel", "subdir", "build"],
-                name=pkg_key[0],
-                version=pkg_key[1],
-                build_number=pkg_key[2],
-                channels=check_channels,
-                platform=queried_subdirs,
+        target_subdirs: set[Subdir] = {pkg_build[0] for pkg_build in build_meta}
+        queried_subdir_set = target_subdirs.copy()
+        queried_subdir_set.add("noarch")
+        queried_subdirs = tuple(sorted(queried_subdir_set))
+        existing_rows = r.get_packages(
+            PackageQuery(
+                names=(pkg_key[0],),
+                versions=(pkg_key[1],),
+                build_numbers=(pkg_key[2],),
+                channels=tuple(check_channels),
+                subdirs=queried_subdirs,
             )
         )
-        existing_pkg_builds = {(row.subdir, row.build) for row in existing_rows}
-        for row in existing_rows:
-            pkg_build_channels[(*pkg_key, row.subdir, row.build)].add(row.channel)
+        existing_pkg_builds = {
+            (package.subdir, package.build) for package in existing_rows
+        }
+        for package in existing_rows:
+            pkg_build_channels[(*pkg_key, package.subdir, package.build)].add(
+                package.channel
+            )
         for pkg_build, meta in build_meta.items():
             if pkg_build not in existing_pkg_builds:
                 new_metas.append(meta)
@@ -257,9 +270,9 @@ def _filter_existing_packages(metas, check_channels: list[Channel]):
         # A build for one target must not be treated as divergent merely because
         # another target has a different build string.
         target_pkg_builds = {
-            (x.subdir, x.build)
-            for x in existing_rows
-            if x.subdir in target_subdirs | {"noarch"}
+            (package.subdir, package.build)
+            for package in existing_rows
+            if package.subdir in target_subdirs | {"noarch"}
         }
         for divergent_build in target_pkg_builds - set(build_meta.keys()):
             divergent_builds.add("-".join((pkg_key[0], pkg_key[1], divergent_build[1])))

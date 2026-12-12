@@ -8,7 +8,7 @@ can be mechanically checked).
 from typing import Any, ClassVar
 
 from bioconda_utils._types import Channel
-from bioconda_utils.conda.repodata import RepoData
+from bioconda_utils.conda.repodata import PackageQuery, RepoData
 
 from ..recipe import Recipe
 from . import WARNING, LintCheck
@@ -138,7 +138,9 @@ class cran_packages_to_conda_forge(LintCheck):
             "R" in deps
             and any("run" in dep for dep in deps["R"])
             and all(
-                RepoData().get_package_data(name=dep, channels=Channel("conda-forge"))
+                RepoData().has_package(
+                    PackageQuery(names=(dep,), channels=(Channel("conda-forge"),))
+                )
                 for dep in deps
             )
         ):

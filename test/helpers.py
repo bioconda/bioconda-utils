@@ -1,6 +1,7 @@
 import tempfile
 from pathlib import Path
 from textwrap import dedent
+from typing import Literal
 
 import rattler_build as rb
 from conda_index.index import update_index
@@ -129,7 +130,7 @@ def get_rattler_params(
     platform: PackageSubdir | None = None,
 ) -> tuple[RecipePath, rb.VariantConfig, rb.ToolConfiguration, rb.RenderConfig, Path]:
     platform_config: rb.PlatformConfig = rb.PlatformConfig(target_platform=platform)
-    skip_rattler: str = "all"
+    skip_rattler: Literal["all", "none"] = "all"
     render_config: rb.RenderConfig = rb.RenderConfig(platform=platform_config)
     global_variants: rb.VariantConfig = load_rattler_build_global_variants(platform)
     tool_config: rb.ToolConfiguration = rb.ToolConfiguration(

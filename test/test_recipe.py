@@ -173,6 +173,7 @@ def test_recipe_render_duplicate_key(recipes):
 
 def remove_section(data, section):
     start_off = None
+    start = end = None
     for num, line in enumerate(data):
         off = len(line) - len(line.lstrip())
         if section + ":" in line:
@@ -182,6 +183,8 @@ def remove_section(data, section):
         if start_off is not None and off <= start_off:
             end = num
             break
+    if start is None or end is None:
+        raise AssertionError(f"Section {section!r} spans no removable lines")
     del data[start:end]
 
 

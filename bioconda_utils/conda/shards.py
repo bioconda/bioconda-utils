@@ -23,9 +23,9 @@ import zstandard
 
 from .._types import (
     Channel,
-    PackageRecord,
+    RepodataRecord,
     Subdir,
-    parse_package_record,
+    parse_repodata_record,
 )
 from .fetch import FetchRequest, fetch
 
@@ -66,7 +66,7 @@ class _CachedShardIndex:
 
 @dataclass
 class _CachedPackageShard:
-    records: tuple[PackageRecord, ...]
+    records: tuple[RepodataRecord, ...]
 
 
 class ShardClient:
@@ -157,7 +157,7 @@ class ShardClient:
     def _parse_package_shard(
         data: bytes,
         meta_data: tuple[Channel, Subdir, str],
-    ) -> tuple[PackageRecord, ...]:
+    ) -> tuple[RepodataRecord, ...]:
         channel, subdir, package_name = meta_data
         try:
             shard = _unpack_msgpack_zst(data)
@@ -175,7 +175,7 @@ class ShardClient:
             packages.update(raw_conda_packages)
 
             records = tuple(
-                parse_package_record(raw_record, default_name=package_name)
+                parse_repodata_record(raw_record, default_name=package_name)
                 for raw_record in packages.values()
             )
         except (
@@ -221,7 +221,7 @@ class ShardClient:
                 [FetchRequest(index_url, f"{channel}/{subdir} shards index")],
                 allow_404=True,
             )
-        except (aiohttp.ClientError, OSError, TimeoutError, RuntimeError) as exc:
+        except (aiohttp.ClientError, OSError, RuntimeError) as exc:
             cls._shards_unavailable[index_url] = datetime.datetime.now(datetime.UTC)
             raise ShardError(
                 f"Failed to download shard index at {index_url}: {exc}"
@@ -240,7 +240,7 @@ class ShardClient:
     def _cached_shards(
         cls,
         shard_name_by_url: dict[str, str],
-        records_by_url: dict[str, tuple[PackageRecord, ...]],
+        records_by_url: dict[str, tuple[RepodataRecord, ...]],
     ) -> dict[str, str]:
         """Fill **records_by_url** from cached shard records.
 
@@ -272,7 +272,7 @@ class ShardClient:
         channel: Channel,
         subdir: Subdir,
         missing: dict[str, str],
-        records_by_url: dict[str, tuple[PackageRecord, ...]],
+        records_by_url: dict[str, tuple[RepodataRecord, ...]],
     ) -> None:
         """Cache successful downloads; raise ShardError if any shard fails."""
         try:
@@ -284,7 +284,7 @@ class ShardClient:
                 allow_404=True,
                 return_exceptions=True,
             )
-        except (aiohttp.ClientError, OSError, TimeoutError, RuntimeError) as exc:
+        except (aiohttp.ClientError, OSError, RuntimeError) as exc:
             cls._package_shards_unavailable.update(
                 dict.fromkeys(missing, datetime.datetime.now(datetime.UTC))
             )
@@ -318,7 +318,7 @@ class ShardClient:
     @classmethod
     def get_repository_shards(
         cls, channel: Channel, subdir: Subdir, names: list[str], repodata_url: str
-    ) -> list[PackageRecord] | None:
+    ) -> list[RepodataRecord] | None:
         """Return targeted records, or None when full repodata is needed.
 
         A missing name in a valid index is authoritative. Any failed package
@@ -338,7 +338,7 @@ class ShardClient:
                     continue
                 # Repeated names and names sharing a shard need only one URL.
                 shard_name_by_url.setdefault(cls.shard_url(index, shard_hash), name)
-            records_by_url: dict[str, tuple[PackageRecord, ...]] = {}
+            records_by_url: dict[str, tuple[RepodataRecord, ...]] = {}
             missing = cls._cached_shards(shard_name_by_url, records_by_url)
             if missing:
                 cls._download_shards(channel, subdir, missing, records_by_url)

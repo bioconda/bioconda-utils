@@ -45,7 +45,7 @@ def memoize(*, expire: float):
 def read_json(path: Path):
     try:
         return json.loads(path.read_text())
-    except (FileNotFoundError, ValueError, UnicodeError):
+    except (FileNotFoundError, ValueError):
         return None
 
 
