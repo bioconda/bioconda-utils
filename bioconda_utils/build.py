@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess as sp
 import tempfile
+import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -62,6 +63,7 @@ from .conda.recipes import (
 )
 from .conda.repodata import RepoData
 from .containers import docker_utils, pkg_test, upload
+from .containers.artifacts import image_archive_filename
 from .containers.container_manifests import write_image_record
 from .recipes import BuildSystem, get_package_paths
 from .support.logsetup import format_recipes
@@ -113,6 +115,7 @@ def _test_container(
                 conda_image=conda_image,
                 live_logs=live_logs,
             )
+            # A completed test needs no image. A missing spec falls through to mulled-build.
             if result is not None:
                 return None
         except (OSError, RuntimeError, ValueError, sp.CalledProcessError) as exc:
@@ -132,16 +135,15 @@ def _test_container(
 def export_container(image: MulledImage, directory: Path) -> None:
     """Save a built image using the filename expected by handle-merged-pr."""
     ref = local_mulled_image_ref(image.pkg_ref, image.target_platform)
-    filename = ref.rsplit("/", 1)[-1].replace(":", "---") + ".tar.gz"
     directory.mkdir(parents=True, exist_ok=True)
-    archive = directory / filename
+    archive = directory / image_archive_filename(ref)
     logger.info("Saving %s to %s", ref, archive)
     # Keep incomplete archives out of the artifact glob, even on write errors.
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         pending = Path(tmp) / "image.gz"
         with sp.Popen(["docker", "save", ref], stdout=sp.PIPE) as process:
             assert process.stdout is not None
-            with gzip.open(pending, "wb", compresslevel=1) as output:
+            with gzip.open(pending, "wb", compresslevel=zlib.Z_BEST_SPEED) as output:
                 shutil.copyfileobj(process.stdout, output)
             if process.wait():
                 raise sp.CalledProcessError(process.returncode, process.args)
@@ -766,6 +768,13 @@ def build_recipes(
     skipped_recipes: list[RecipePath] = []
     failed_uploads: list[Path] = []
 
+    # PR jobs export images for a later trusted upload without a registry target.
+    require_image = (
+        container_build
+        or container_export is not None
+        or mulled_upload_target is not None
+    )
+
     for recipe, name in recipe_jobs:
         platform = (
             container_platform_to_package_subdir(target_platform)
@@ -880,9 +889,7 @@ def build_recipes(
             record_build_failure=record_build_failures,
             skiplist_leaves=skiplist_leaves,
             live_logs=live_logs,
-            container_build=container_build
-            or container_export is not None
-            or mulled_upload_target is not None,
+            container_build=require_image,
             target_platform=target_platform,
         )
 
