@@ -143,8 +143,11 @@ def test_build_uses_normalized_option_names():
     assert "--package-dir" in option_names
     assert "--skiplist-leaves" in option_names
     assert "--mulled-test" not in option_names
-    assert "--presolved-mulled-build-and-test" in option_names
-    assert "--no-presolved-mulled-build-and-test" in option_names
+    assert {
+        "--container-build",
+        "--container-test",
+        "--container-export",
+    } <= option_names
     assert "--presolved-mulled-test" not in option_names
     assert "--no-presolved-mulled-test" not in option_names
     assert "--container-upload-target" in option_names
@@ -1119,3 +1122,17 @@ def test_shared_cache_rejects_old_pickle_files(tmp_path):
     with pytest.raises(typer.BadParameter, match="must be a directory"):
         cli._configure_caches(old, False)
     assert old.read_bytes() == b"old snapshot"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--container-build"],
+        ["--container-export", "images"],
+        ["--container-upload-target", "biocontainers"],
+    ],
+)
+def test_container_test_rejects_image_outputs(options):
+    result = runner.invoke(cli.app, ["build", "--container-test", *options])
+    assert result.exit_code == 2
+    assert "cannot be combined" in click.unstyle(result.output)
