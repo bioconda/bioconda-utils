@@ -138,7 +138,9 @@ def test_build_uses_normalized_option_names():
     assert "--cache" in option_names
     assert "--container-cache" not in option_names
     assert "--test-only" in option_names
-    assert "--mulled-build-and-test" in option_names
+    assert "--mulled-build-and-test" not in option_names
+    assert "--presolved-mulled-build-and-test" not in option_names
+    assert "--no-presolved-mulled-build-and-test" not in option_names
     assert "--build-script-template" in option_names
     assert "--package-dir" in option_names
     assert "--skiplist-leaves" in option_names

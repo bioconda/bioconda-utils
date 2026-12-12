@@ -582,7 +582,6 @@ def build(
         bool,
         typer.Option(
             "--container-build",
-            "--mulled-build-and-test",
             help="Build a mulled container for the package and run the recipe's tests inside it.",
         ),
     ] = False,
