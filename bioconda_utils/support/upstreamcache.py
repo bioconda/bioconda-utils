@@ -122,7 +122,7 @@ async def fetch_cached(
                 for k, v in entry["headers"].items()
             )
         )
-        if valid and kind == "checksum":
+        if valid and isinstance(entry, dict) and kind == "checksum":
             valid = re.fullmatch(r"[0-9a-f]{64}", entry["value"]) is not None
         if not valid:
             entry = None

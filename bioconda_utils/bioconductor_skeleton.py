@@ -23,7 +23,7 @@ from ruamel.yaml import YAML
 
 from ._types import Channel, Config
 from .conda.conda_build_bridge import load_first_metadata
-from .conda.repodata import RepoData
+from .conda.repodata import PackageQuery, RepoData
 from .support.caching import memoize
 
 logger = logging.getLogger(__name__)
@@ -1396,7 +1396,9 @@ def write_recipe(
         # get a list of existing packages in channels
         if skip_if_in_channels is not None:
             for name in set(
-                RepoData().get_package_data("name", channels=skip_if_in_channels)
+                RepoData().get_package_names(
+                    PackageQuery(channels=tuple(skip_if_in_channels))
+                )
             ):
                 if name.startswith(("r-", "bioconductor-")):
                     seen_dependencies.add(name)
@@ -1446,15 +1448,16 @@ def write_recipe(
             # Sometimes when updating all packages, the updating process fails
             # partway. Re-running the updating process should not bump the
             # build number if no builds for this version exist yet in the repo.
-            existing_bldnos = RepoData().get_package_data(
-                key="build_number",
-                name="bioconductor-" + proj.package.lower(),
-                version=updated_version,
+            existing_bldnos = RepoData().get_build_numbers(
+                PackageQuery(
+                    names=("bioconductor-" + proj.package.lower(),),
+                    versions=(updated_version,),
+                )
             )
             if not existing_bldnos:
                 proj.build_number = 0
             else:
-                proj.build_number = max([int(i) for i in existing_bldnos]) + 1
+                proj.build_number = max(existing_bldnos) + 1
 
         if "source" in current_meta and "patches" in current_meta["source"]:
             proj.patches = current_meta["source"]["patches"]

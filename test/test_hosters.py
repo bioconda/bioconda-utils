@@ -144,7 +144,7 @@ class TestHoster:
             "Wrong release url"
         )
 
-    async def get_text_from_url(self, url):
+    async def get_text_from_url(self, url: str) -> str:
         if "release_links" in self.case:
             assert "release_json" not in self.case, (
                 "Test case may not contain both release_links and release_json"
@@ -152,6 +152,7 @@ class TestHoster:
             return "\n".join(f"<a href={url}/>" for url in self.case["release_links"])
         if "release_json" in self.case:
             return json.dumps(self.case["release_json"])
+        return ""
 
     async def get_ftp_listing(self, url):
         return self.case["release_links"]

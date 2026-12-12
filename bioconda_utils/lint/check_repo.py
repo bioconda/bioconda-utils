@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 
 from bioconda_utils.build_failure import BuildFailureRecord
 
-from ..conda.repodata import RepoData
+from ..conda.repodata import PackageQuery, RepoData
 from ..recipe import Recipe
 from . import LintCheck, Linter, LintMessage
 from .check_completeness import missing_build_number
@@ -31,7 +31,7 @@ class in_other_channels(LintCheck):
     """
 
     def check_recipe(self, recipe: Recipe) -> None:
-        channels = RepoData().get_package_data(key="channel", name=recipe.name)
+        channels = RepoData().get_package_channels(PackageQuery(names=(recipe.name,)))
         if set(channels) - {"bioconda"}:
             self.message(section="package/name")
 
@@ -52,8 +52,8 @@ class build_number_needs_bump(LintCheck):
     requires: ClassVar = [missing_build_number]
 
     def check_recipe(self, recipe: Recipe) -> None:
-        bldnos = RepoData().get_package_data(
-            key="build_number", name=recipe.name, version=recipe.version
+        bldnos = RepoData().get_build_numbers(
+            PackageQuery(names=(recipe.name,), versions=(recipe.version,))
         )
         if bldnos and recipe.build_number <= max(bldnos):
             self.message("build/number", data=max(bldnos))
@@ -78,8 +78,8 @@ class build_number_needs_reset(LintCheck):
     requires: ClassVar = [missing_build_number]
 
     def check_recipe(self, recipe: Recipe) -> None:
-        bldnos = RepoData().get_package_data(
-            key="build_number", name=recipe.name, version=recipe.version
+        bldnos = RepoData().get_build_numbers(
+            PackageQuery(names=(recipe.name,), versions=(recipe.version,))
         )
         if not bldnos and recipe.build_number > 0:
             self.message("build/number", data=0)
