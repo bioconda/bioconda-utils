@@ -153,11 +153,11 @@ def single_build(request, recipes_fixture, config_fixture):
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
         )
-        mulled_build_and_test = True
+        container_test = True
         logger.error("DONE")
     else:
         docker_builder = None
-        mulled_build_and_test = False
+        container_test = False
     logger.error(
         "Fixture: Building 'one' %s",
         "within docker" if docker_builder else "locally",
@@ -178,7 +178,7 @@ def single_build(request, recipes_fixture, config_fixture):
         force=True,
         pkg_paths=pkg_paths,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
     )
     logger.error(
         "Fixture: Building 'one' %s -- DONE",
@@ -198,10 +198,10 @@ def multi_build(request, recipes_fixture, config_fixture):
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
         )
-        mulled_build_and_test = True
+        container_test = True
     else:
         docker_builder = None
-        mulled_build_and_test = False
+        container_test = False
     logger.error(
         "Fixture: Building one/two/three %s",
         "within docker" if docker_builder else "locally",
@@ -216,7 +216,7 @@ def multi_build(request, recipes_fixture, config_fixture):
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
     )
     logger.error(
         "Fixture: Building one/two/three %s -- DONE",
@@ -239,10 +239,10 @@ def multi_build_exclude(request, recipes_fixture, config_fixture):
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
         )
-        mulled_build_and_test = True
+        container_test = True
     else:
         docker_builder = None
-        mulled_build_and_test = False
+        container_test = False
     logger.error(
         "Fixture: Building one/two (and not three) %s",
         "within docker" if docker_builder else "locally",
@@ -257,7 +257,7 @@ def multi_build_exclude(request, recipes_fixture, config_fixture):
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
         exclude=["three"],
     )
     logger.error(
@@ -313,7 +313,7 @@ def single_upload(request):
         force=True,
         pkg_paths=pkg_paths,
         docker_builder=None,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result.success
 
@@ -383,7 +383,7 @@ def test_single_build_pkg_dir(recipes_fixture):
         pkg_dir=Path.cwd() / "output",
         docker_base_image=BUILD_ENV_IMAGE,
     )
-    mulled_build_and_test = False
+    container_test = False
     logger.error("DONE")
     logger.error("Fixture: Building 'one' within docker with pkg_dir")
 
@@ -403,7 +403,7 @@ def test_single_build_pkg_dir(recipes_fixture):
         force=True,
         pkg_paths=pkg_paths,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
     )
     logger.error("Fixture: Building 'one' within docker and pkg_dir -- DONE")
     assert res.success
@@ -501,7 +501,7 @@ def test_docker_build_fails(recipes_fixture, config_fixture):
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=True,
+        container_test=True,
     )
     assert not result
 
@@ -552,10 +552,10 @@ def test_get_deps():
 
 
 @pytest.mark.long_running_1
-@pytest.mark.parametrize("mulled_build_and_test", PARAMS, ids=IDS)
-def test_conda_as_dep(config_fixture, mulled_build_and_test):
+@pytest.mark.parametrize("container_test", PARAMS, ids=IDS)
+def test_conda_as_dep(config_fixture, container_test):
     docker_builder = None
-    if mulled_build_and_test:
+    if container_test:
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True,
             docker_base_image=BUILD_ENV_IMAGE,
@@ -588,7 +588,7 @@ def test_conda_as_dep(config_fixture, mulled_build_and_test):
         recipe_folder,
         config,
         recipes,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
         force=False,
         docker_builder=docker_builder,
     )
@@ -879,7 +879,7 @@ def test_rendering_sandboxing():
                 rattler_output_dir=rattler_output_dir,
                 force=False,
                 pkg_paths=pkg_paths,
-                mulled_build_and_test=False,
+                container_test=False,
                 raise_error=True,
             )
         assert "'GITHUB_TOKEN' is undefined" in str(excinfo.value.stdout)
@@ -907,7 +907,7 @@ def test_rendering_sandboxing():
                 rattler_output_dir=rattler_output_dir,
                 force=False,
                 pkg_paths=pkg_paths,
-                mulled_build_and_test=False,
+                container_test=False,
             )
         assert "'GITHUB_TOKEN' is undefined" in str(excinfo.value)
 
@@ -1017,7 +1017,7 @@ def test_env_sandboxing():
             rattler_output_dir=rattler_output_dir,
             force=False,
             pkg_paths=pkg_paths,
-            mulled_build_and_test=False,
+            container_test=False,
         )
 
     for pkg in pkg_paths:
@@ -1075,7 +1075,7 @@ def test_skip_dependencies(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     for pkg in pkgs["one"]:
         assert pkg.exists()
@@ -1139,7 +1139,7 @@ class TestSubdags:
             recipes,
             n_workers=n_workers,
             worker_offset=worker_offset,
-            mulled_build_and_test=False,
+            container_test=False,
         )
 
     def test_subdags_out_of_range(self, recipes_fixture, config_fixture):
@@ -1179,7 +1179,7 @@ def test_build_empty_extra_container():
         force=False,
         rattler_output_dir=rattler_output_dir,
         pkg_paths=pkg_paths,
-        mulled_build_and_test=True,
+        container_test=True,
     )
     assert build_result.success
     for pkg in pkgs:
@@ -1238,7 +1238,7 @@ def test_build_container_no_default_gcc(tmp_path):
         force=False,
         pkg_paths=pkg_paths,
         docker_builder=docker_builder,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result.success
 
@@ -1279,7 +1279,7 @@ def test_bioconda_pins(caplog, config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
@@ -1837,7 +1837,7 @@ def test_cb3_outputs(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
@@ -1879,7 +1879,7 @@ def test_compiler(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
@@ -1958,7 +1958,7 @@ def test_nested_recipes(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_results
 
@@ -2014,7 +2014,7 @@ def test_conda_build_sysroot(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
@@ -2066,16 +2066,16 @@ def test_skip_unsatisfiable_pin_compatible(config_fixture):
         config,
         [RecipePath(path=r.recipe_dirs["one"], build_system=CONDA)],
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
     assert len(conda_build_bridge.load_all_meta(r.recipe_dirs["two"])) == 1
 
 
-@pytest.mark.parametrize("mulled_build_and_test", PARAMS, ids=IDS)
+@pytest.mark.parametrize("container_test", PARAMS, ids=IDS)
 @pytest.mark.parametrize("pkg_format", ["1", "2"])
 def test_pkg_test_conda_package_format(
-    config_fixture, pkg_format, mulled_build_and_test, tmp_path, monkeypatch
+    config_fixture, pkg_format, container_test, tmp_path, monkeypatch
 ):
     """
     Running a mulled-build test with .tar.bz2/.conda package formats
@@ -2117,7 +2117,7 @@ def test_pkg_test_conda_package_format(
     )
     r.write_recipes()
     docker_builder = None
-    if mulled_build_and_test:
+    if container_test:
         # Override conda_build.pkg_format in build_script_template.
         build_script_template = re.sub(
             "^(conda config.*)",
@@ -2143,7 +2143,7 @@ def test_pkg_test_conda_package_format(
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
     )
     assert build_result
 
@@ -2198,7 +2198,7 @@ def test_rattler_recipe(config_fixture):
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
