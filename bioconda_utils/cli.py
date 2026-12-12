@@ -810,7 +810,7 @@ def build(
         cfg,
         recipes,
         force=force,
-        mulled_build_and_test=container_test,
+        container_test=container_test,
         docker_builder=docker_builder,
         anaconda_upload=anaconda_upload,
         mulled_upload_target=parsed_upload_target,

@@ -199,7 +199,7 @@ def build(
     force: bool,
     channels: Sequence[Channel],
     pkg_paths: list[Path] | None = None,
-    mulled_build_and_test: bool = True,
+    container_test: bool = True,
     docker_builder: docker_utils.RecipeBuilder | None = None,
     raise_error: bool = False,
     linter: lint.Linter | None = None,
@@ -221,8 +221,7 @@ def build(
       rattler_output_dir: Path to directory rattler recipes will be built to
       force: Whether to force building packages even if they already exist
       pkg_paths: List of paths to expected packages
-      mulled_build_and_test: Build the mulled container and run the recipe's
-        tests inside it (wraps `mulled-build build-and-test`).
+      container_test: Run package tests in a container, which may be temporary.
       channels: Explicit channels for dependency resolution, highest priority first.
       docker_builder : docker_utils.RecipeBuilder object
         Use this docker builder to build the recipe, copying over the built
@@ -436,7 +435,7 @@ def build(
     finally:
         report_resources(f"Finished build for {recipe}", docker_builder is not None)
 
-    if mulled_build_and_test or container_build:
+    if container_test or container_build:
         logger.info("CONTAINER TEST START %s", recipe)
         mulled_images: list[MulledImage] = []
         for pkg_path in pkg_paths:
@@ -637,7 +636,7 @@ def build_recipes(
     recipe_folder: Path,
     config: Config,
     recipes: list[RecipePath],
-    mulled_build_and_test: bool = True,
+    container_test: bool = True,
     force: bool = False,
     docker_builder: docker_utils.RecipeBuilder | None = None,
     label: str | None = None,
@@ -671,8 +670,7 @@ def build_recipes(
       packages: Glob indicating which packages should be considered. Note that packages
         matching the glob will still be filtered out by any blacklists
         specified in the config.
-      mulled_build_and_test: If true, build the mulled container and run the
-        recipe's tests inside it.
+      container_test: Run package tests in a container, which may be temporary.
       force: If true, build the recipe even though it would otherwise be filtered out.
       docker_builder: If specified, use to build all recipes
       label: If specified, use to label uploaded packages on anaconda. Default is "main" label.
@@ -880,7 +878,7 @@ def build_recipes(
             rattler_output_dir=rattler_output_dir,
             force=force,
             pkg_paths=pkg_paths,
-            mulled_build_and_test=mulled_build_and_test,
+            container_test=container_test,
             channels=config.channels,
             docker_builder=docker_builder,
             linter=linter,

@@ -3,11 +3,13 @@ import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 
+import networkx as nx
 import pytest
 
 from bioconda_utils import build
-from bioconda_utils._types import ContainerPlatform, PkgBuildRef
+from bioconda_utils._types import Config, ContainerPlatform, PkgBuildRef, RecipePath
 from bioconda_utils.containers import pkg_test
+from bioconda_utils.recipes import BuildSystem
 
 
 @pytest.mark.parametrize(
@@ -53,3 +55,41 @@ def test_export_container(tmp_path, monkeypatch, exit_code):
         build.export_container(image, directory)
         with gzip.open(archive, "rt") as file:
             assert file.read().strip() == "save quay.io/biocontainers/one:1.0--h123_0"
+
+
+def test_build_recipes_exports_without_upload_target(tmp_path, monkeypatch):
+    recipe = RecipePath(tmp_path / "one", BuildSystem.CONDA)
+    dag = nx.DiGraph()
+    dag.add_node("one")
+    monkeypatch.setattr(
+        build.graph, "build", Mock(return_value=(dag, {"one": [recipe]}))
+    )
+    monkeypatch.setattr(build, "load_rattler_build_global_variants", Mock())
+    monkeypatch.setattr(
+        build,
+        "get_package_paths",
+        Mock(return_value=[tmp_path / "one-1.0-h123_0.conda"]),
+    )
+    image = build.MulledImage(
+        PkgBuildRef("one", "1.0", "h123_0"), ContainerPlatform.LINUX_AMD64
+    )
+    build_recipe = Mock(return_value=build.BuildResult(True, [image]))
+    export = Mock()
+    monkeypatch.setattr(build, "build", build_recipe)
+    monkeypatch.setattr(build, "export_container", export)
+
+    directory = tmp_path / "images"
+    assert build.build_recipes(
+        tmp_path,
+        Config(),
+        [recipe],
+        force=True,
+        keep_old_work=True,
+        docker_builder=Mock(pkg_dir=tmp_path),
+        container_test=False,
+        container_export=directory,
+        mulled_upload_target=None,
+    )
+    build_recipe.assert_called_once()
+    assert build_recipe.call_args.kwargs["container_build"] is True
+    export.assert_called_once_with(image, directory)
