@@ -1,5 +1,16 @@
 # Changelog
 
+## [6.0.0](https://github.com/bioconda/bioconda-utils/compare/v5.4.4...v6.0.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* Remove --mulled-build-and-test, --presolved-mulled-build-and-test and --no-presolved-mulled-build-and-test. Use --container-test for tests, --container-build for reusable images or --container-export DIR for CI archives.
+
+### Features
+
+* separate container testing, building and exporting ([#1182](https://github.com/bioconda/bioconda-utils/issues/1182)) ([437ea10](https://github.com/bioconda/bioconda-utils/commit/437ea10a3c451b4b6b62b690d0c85ffc719b4592))
+
 ## [5.4.4](https://github.com/bioconda/bioconda-utils/compare/v5.4.3...v5.4.4) (2026-12-11)
 
 
