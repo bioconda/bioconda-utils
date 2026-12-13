@@ -191,13 +191,17 @@ class Repair:
         pkg: PackageRecord,
         platform: ContainerPlatform,
         root: Path,
-        current: dict[ContainerPlatform, str],
+        published_digests: dict[ContainerPlatform, str],
         settings: ContainerSettings | None,
     ) -> MulledImageRecord | None:
-        """Reuse an image or stage a new one. Only a dry-run build has no record."""
+        """Reuse an image or stage a new one. Only a dry-run build has no record.
+
+        ``published_digests`` is the registry state already observed for the
+        canonical tag; if *platform* is present, its image needs no build.
+        """
         ref = canonical_image_ref(pkg.build_ref, TARGET)
-        if platform in current:
-            return MulledImageRecord(ref, platform, ref, current[platform])
+        if platform in published_digests:
+            return MulledImageRecord(ref, platform, ref, published_digests[platform])
         staging = manifests.platform_ref(ref, platform)
         found = self.inspect(staging)
         if found:
@@ -259,25 +263,27 @@ class Repair:
             if pkg.subdir == "noarch"
         }
         histories = select_builds(records, noarch, self.options)
-        current: dict[str, dict[ContainerPlatform, str]] = {}
+        published_digests: dict[str, dict[ContainerPlatform, str]] = {}
         updates: dict[str, list[MulledImageRecord]] = {}
         if not images_only:
-            current[alias] = self.inspect(alias)
+            published_digests[alias] = self.inspect(alias)
 
         for platform, history in histories.items():
             if images_only and platform != native_container_platform():
                 continue
             for pkg in history.repair_targets(self.options):
                 ref = canonical_image_ref(pkg.build_ref, TARGET)
-                if ref not in current:
-                    current[ref] = self.inspect(ref)
+                if ref not in published_digests:
+                    published_digests[ref] = self.inspect(ref)
                 settings = noarch[pkg.build_ref] if pkg.subdir == "noarch" else None
-                image = self.ensure_image(pkg, platform, root, current[ref], settings)
+                image = self.ensure_image(
+                    pkg, platform, root, published_digests[ref], settings
+                )
                 if images_only:
                     continue
                 tags = (ref, alias) if pkg == history.newest else (ref,)
                 for tag in tags:
-                    existing = current[tag].get(platform)
+                    existing = published_digests[tag].get(platform)
                     if image is not None and existing == image.digest:
                         continue
                     if existing and not self.matches_older_build(
@@ -294,18 +300,18 @@ class Repair:
         # Both platforms may share an exact tag. Publish each tag once after
         # checking all conflicts, with the shared alias last.
         for tag in sorted(updates, key=lambda tag: tag == alias):
-            self.publish_manifest(tag, updates[tag], current[tag])
+            self.publish_manifest(tag, updates[tag], published_digests[tag])
 
     def publish_manifest(
         self,
         tag: str,
         images: list[MulledImageRecord],
-        current: dict[ContainerPlatform, str],
+        published_digests: dict[ContainerPlatform, str],
     ) -> None:
         if self.options.dry_run:
             logger.info("Would update %s", tag)
         elif not manifests.reconcile_manifest(
-            tag, images, creds=self.creds, expected_current=current
+            tag, images, creds=self.creds, expected_current=published_digests
         ):
             return
         self.changed += 1
