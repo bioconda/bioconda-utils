@@ -1921,10 +1921,10 @@ def repair_containers(
         ),
     ] = "7d",
     platform: Annotated[
-        list[str] | None,
+        list[PackageSubdir] | None,
         typer.Option(
             "--platform",
-            help="Repair only linux/amd64 or linux/arm64. Repeatable. Defaults to both.",
+            help="Conda package subdirectory to repair (linux-64 or linux-aarch64). Repeatable. Defaults to both.",
         ),
     ] = None,
     images_only: Annotated[
@@ -1958,9 +1958,11 @@ def repair_containers(
     from .containers import container_manifests
     from .containers.repair import REPAIR_PLATFORMS, Repair, RepairMode, RepairOptions
 
-    if platform and not set(platform).issubset(REPAIR_PLATFORMS):
+    supported = {target.to_subdir() for target in REPAIR_PLATFORMS}
+    subdirs = set(platform) if platform else supported
+    if not subdirs.issubset(supported):
         raise typer.BadParameter(
-            "Expected linux/amd64 or linux/arm64", param_hint="--platform"
+            "Expected linux-64 or linux-aarch64", param_hint="--platform"
         )
     if images_only and manifests_only:
         raise typer.BadParameter(
@@ -1994,9 +1996,7 @@ def repair_containers(
         mode = RepairMode.MANIFESTS_ONLY
     options = RepairOptions(
         since_ms=cutoff,
-        platforms=frozenset(map(ContainerPlatform, platform))
-        if platform
-        else REPAIR_PLATFORMS,
+        platforms=frozenset(map(package_subdir_to_container_platform, subdirs)),
         mode=mode,
         dry_run=dry_run,
         use_existing_auth=use_existing_auth,
@@ -2004,10 +2004,7 @@ def repair_containers(
     RepoData.register_config(Config(channels=[Channel("bioconda")]))
     query = PackageQuery(
         names=tuple(package) if package else None,
-        subdirs=(
-            *(target.to_subdir() for target in sorted(options.platforms)),
-            "noarch",
-        ),
+        subdirs=(*sorted(subdirs), "noarch"),
     )
     if Repair(options=options, creds=creds).run(RepoData().get_packages(query)):
         raise typer.Exit(1)

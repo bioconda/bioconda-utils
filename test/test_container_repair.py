@@ -226,7 +226,9 @@ def test_concurrent_update(registry):
 @pytest.mark.parametrize(
     "args",
     [
-        ["--platform", "linux/riscv64"],
+        ["--platform", "linux-riscv64"],
+        ["--platform", "osx-arm64"],
+        ["--platform", "linux/amd64"],
         ["--since", "0d"],
         ["--images-only", "--manifests-only"],
     ],
@@ -273,7 +275,9 @@ def test_checksum_failure_prevents_build(monkeypatch, registry, tmp_path):
     assert not (tmp_path / "linux-64" / package().filename).exists()
 
 
-@pytest.mark.parametrize("platforms", [[AMD64], [ARM64, AMD64]])
+@pytest.mark.parametrize(
+    "platforms", [["linux-64"], ["linux-aarch64"], ["linux-aarch64", "linux-64"]]
+)
 def test_cli_dry_run(monkeypatch, registry, platforms):
     pkg = package()
     registry[canonical_image_ref(pkg.build_ref, TARGET)] = {AMD64: "digest"}
@@ -291,14 +295,14 @@ def test_cli_dry_run(monkeypatch, registry, platforms):
             "example",
             "--since",
             "24h",
-            *(arg for target in platforms for arg in ("--platform", target.value)),
+            *(arg for target in platforms for arg in ("--platform", target)),
         ],
     )
     assert result.exit_code == 0, result.output
     assert discover.call_args.args[0].names == ("example",)
     assert set(discover.call_args.args[0].subdirs) == {
         "noarch",
-        *(target.to_subdir() for target in platforms),
+        *platforms,
     }
     assert len(registry) == 1
 

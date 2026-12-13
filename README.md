@@ -124,10 +124,10 @@ manifests once both jobs finish.
 
 ```bash
 # On the amd64 runner
-bioconda-utils repair-containers --images-only --platform linux/amd64 --since 7d
+bioconda-utils repair-containers --images-only --platform linux-64 --since 7d
 
 # On the arm64 runner
-bioconda-utils repair-containers --images-only --platform linux/arm64 --since 7d
+bioconda-utils repair-containers --images-only --platform linux-aarch64 --since 7d
 
 # On either runner after both uploads finish
 bioconda-utils repair-containers --manifests-only --since 7d
