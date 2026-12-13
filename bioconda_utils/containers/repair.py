@@ -87,7 +87,16 @@ class PlatformBuildHistory:
 def group_packages(
     records: Iterable[PackageRecord], options: RepairOptions
 ) -> dict[str, list[PackageRecord]]:
-    """Retain the complete history of each affected alias, preferring .conda archives."""
+    """Group records into the full build history of each affected image alias.
+
+    An alias is the multi-arch tag shared by all builds of one package version
+    and variant (e.g. ``quay.io/biocontainers/samtools:1.24`` or
+    ``.../htseq:2.1.2--py310``). Only aliases with at least one build inside
+    the repair window are returned, but their complete history is kept so
+    out-of-window images can still be matched by digest. Within an alias a
+    build appears once per ``(subdir, build_ref)``, preferring ``.conda``
+    archives. Repodata patches are skipped: they have no container image.
+    """
     groups: dict[str, dict[tuple[Subdir, PkgBuildRef], PackageRecord]] = defaultdict(
         dict
     )
