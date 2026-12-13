@@ -49,7 +49,6 @@ def test_canonical_image_ref():
 @pytest.fixture
 def registry(monkeypatch):
     state = {}
-    monkeypatch.setattr(repair, "native_container_platform", lambda: AMD64)
     monkeypatch.setattr(
         manifests,
         "inspect_manifest",
@@ -136,7 +135,7 @@ def test_noarch_eligibility(extra, expected):
     assert list(repair.select_builds([pkg], noarch, job().options)) == expected
 
 
-def test_native_rebuild_and_staging_only(monkeypatch, registry):
+def test_rebuild_and_staging_only(monkeypatch, registry):
     pkg = package()
     records = [pkg]
     monkeypatch.setattr(
@@ -170,6 +169,45 @@ def test_native_rebuild_and_staging_only(monkeypatch, registry):
     assert not registry
 
 
+@pytest.mark.parametrize("mode", [RepairMode.ALL, RepairMode.IMAGES_ONLY])
+@pytest.mark.parametrize("selected", [None, AMD64, ARM64])
+def test_platform_builds(monkeypatch, registry, mode, selected):
+    pkg = package(subdir="noarch")
+    settings = pkg_test.ContainerSettings.from_extra(
+        {"additional-platforms": ["linux-aarch64"]}
+    )
+    monkeypatch.setattr(
+        repair, "download_package", lambda pkg, root: root / pkg.filename
+    )
+    monkeypatch.setattr(
+        pkg_test.ContainerSettings, "from_package", lambda path: settings
+    )
+    build = Mock()
+    monkeypatch.setattr(pkg_test, "build_and_test_mulled_image", build)
+    ref = canonical_image_ref(pkg.build_ref, TARGET)
+
+    def upload(build_ref, target, platform, **kwargs):
+        return manifests.MulledImageRecord(
+            ref, platform, "staging", f"{platform}-digest"
+        )
+
+    monkeypatch.setattr(repair.upload, "mulled_upload", upload)
+    run = (
+        job(mode=mode, platforms=frozenset([selected])) if selected else job(mode=mode)
+    )
+    assert run.run([pkg]) == 0
+    expected = [selected] if selected else [AMD64, ARM64]
+    assert [call.kwargs["target_platform"] for call in build.call_args_list] == expected
+    if mode == RepairMode.ALL:
+        assert (
+            registry[ref]
+            == registry[manifests.multiarch_ref(ref)]
+            == {target: f"{target}-digest" for target in expected}
+        )
+    else:
+        assert not registry
+
+
 def test_missing_old_image_is_never_rebuilt(monkeypatch, registry):
     arm = package(subdir=PackageSubdir.LINUX_AARCH64)
     registry[canonical_image_ref(arm.build_ref, TARGET)] = {ARM64: "arm"}
@@ -186,7 +224,12 @@ def test_concurrent_update(registry):
 
 
 @pytest.mark.parametrize(
-    "args", [["--since", "0d"], ["--images-only", "--manifests-only"]]
+    "args",
+    [
+        ["--platform", "linux/riscv64"],
+        ["--since", "0d"],
+        ["--images-only", "--manifests-only"],
+    ],
 )
 def test_cli_validation(args):
     assert CliRunner().invoke(cli.app, ["repair-containers", *args]).exit_code == 2
@@ -230,7 +273,8 @@ def test_checksum_failure_prevents_build(monkeypatch, registry, tmp_path):
     assert not (tmp_path / "linux-64" / package().filename).exists()
 
 
-def test_cli_dry_run(monkeypatch, registry):
+@pytest.mark.parametrize("platforms", [[AMD64], [ARM64, AMD64]])
+def test_cli_dry_run(monkeypatch, registry, platforms):
     pkg = package()
     registry[canonical_image_ref(pkg.build_ref, TARGET)] = {AMD64: "digest"}
     discover = Mock(return_value=[replace(pkg, timestamp=2_000_000_000_000)])
@@ -240,10 +284,22 @@ def test_cli_dry_run(monkeypatch, registry):
     monkeypatch.setattr(cli, "_setup_runtime", Mock())
     result = CliRunner().invoke(
         cli.app,
-        ["repair-containers", "--dry-run", "--package", "example", "--since", "24h"],
+        [
+            "repair-containers",
+            "--dry-run",
+            "--package",
+            "example",
+            "--since",
+            "24h",
+            *(arg for target in platforms for arg in ("--platform", target.value)),
+        ],
     )
     assert result.exit_code == 0, result.output
     assert discover.call_args.args[0].names == ("example",)
+    assert set(discover.call_args.args[0].subdirs) == {
+        "noarch",
+        *(target.to_subdir() for target in platforms),
+    }
     assert len(registry) == 1
 
 
@@ -365,3 +421,14 @@ def test_ambiguous_revision_fails_if_newest_or_in_window(timestamps):
         records.append(package("h3333333_12"))
     with pytest.raises(ValueError, match="Conflicting builds"):
         repair.select_builds(records, {}, job().options)
+
+
+def test_filtered_repair_preserves_unselected_platform(registry):
+    pkg = package()
+    ref = canonical_image_ref(pkg.build_ref, TARGET)
+    shared = manifests.multiarch_ref(ref)
+    registry[shared] = {ARM64: "existing"}
+    registry[manifests.platform_ref(ref, AMD64)] = {AMD64: "new"}
+    arm = package("h1111111_1", subdir=PackageSubdir.LINUX_AARCH64)
+    assert job(platforms=frozenset([AMD64])).run([pkg, arm]) == 0
+    assert registry[shared] == {ARM64: "existing", AMD64: "new"}

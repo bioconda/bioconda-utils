@@ -114,16 +114,26 @@ Repeat `--package` to restrict the scan. Use `--refresh-repodata` to bypass
 cached repository data. The command reads the embedded recipe from verified
 package downloads, so it needs no recipes checkout.
 
-For a native build on each architecture, run the first command on both Linux
-amd64 and arm64. Once both jobs finish, run the second command on one host.
+By default, repair reuses existing images, builds and tests missing images for
+all eligible platforms, and publishes manifests. Cross-platform builds require
+Docker configured with emulation such as QEMU. Repeat `--platform` to select
+which platforms to repair.
+
+To split native builds across CI runners, stage images in parallel and publish
+manifests once both jobs finish.
 
 ```bash
-bioconda-utils repair-containers --images-only --since 7d
+# On the amd64 runner
+bioconda-utils repair-containers --images-only --platform linux/amd64 --since 7d
+
+# On the arm64 runner
+bioconda-utils repair-containers --images-only --platform linux/arm64 --since 7d
+
+# On either runner after both uploads finish
 bioconda-utils repair-containers --manifests-only --since 7d
 ```
 
-Without either flag, repair builds and tests missing native images and publishes
-manifests. Writes require Quay credentials or `--use-existing-auth`. Only run
+Writes require Quay credentials or `--use-existing-auth`. Only run
 image builds on workers suitable for executing package tests. Noarch packages
 target amd64 and opt into arm64 via recipe metadata. The infrastructure package
 `bioconda-repodata-patches` and unsupported build strings are excluded.

@@ -22,7 +22,6 @@ from .._types import (
     PkgBuildRef,
     QuayUploadTarget,
     Subdir,
-    native_container_platform,
     package_subdir_to_container_platform,
 )
 from ..build_string import UnsupportedBuildString, parse_standard_build_string
@@ -35,6 +34,7 @@ logger = logging.getLogger(__name__)
 TARGET = QuayUploadTarget("biocontainers")
 AMD64 = ContainerPlatform.LINUX_AMD64
 ARM64 = ContainerPlatform.LINUX_ARM64
+REPAIR_PLATFORMS = frozenset((AMD64, ARM64))
 
 
 class RepairMode(StrEnum):
@@ -46,6 +46,7 @@ class RepairMode(StrEnum):
 @dataclass(frozen=True, kw_only=True)
 class RepairOptions:
     since_ms: int
+    platforms: frozenset[ContainerPlatform] = REPAIR_PLATFORMS
     mode: RepairMode = RepairMode.ALL
     dry_run: bool = False
     use_existing_auth: bool = False
@@ -148,6 +149,7 @@ def select_builds(
     return {
         platform: PlatformBuildHistory.from_records(platform, builds, options)
         for platform, builds in by_platform.items()
+        if platform in options.platforms
     }
 
 
@@ -214,10 +216,8 @@ class Repair:
             if set(found) != {platform}:
                 raise ValueError(f"Wrong platform at {staging}")
             return MulledImageRecord(ref, platform, staging, found[platform])
-        if (
-            self.options.mode == RepairMode.MANIFESTS_ONLY
-            or not self.options.in_window(pkg)
-            or platform != native_container_platform()
+        if self.options.mode == RepairMode.MANIFESTS_ONLY or not self.options.in_window(
+            pkg
         ):
             raise RuntimeError(f"Missing {staging}, cannot build in this run")
         path = download_package(pkg, root)
@@ -276,8 +276,6 @@ class Repair:
             published_digests[multiarch_ref] = self.inspect(multiarch_ref)
 
         for platform, history in histories.items():
-            if images_only and platform != native_container_platform():
-                continue
             for pkg in history.repair_targets(self.options):
                 ref = canonical_image_ref(pkg.build_ref, TARGET)
                 if ref not in published_digests:

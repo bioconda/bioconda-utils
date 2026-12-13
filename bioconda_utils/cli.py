@@ -1920,10 +1920,17 @@ def repair_containers(
             help="Look back this many days or hours by package timestamp, e.g. 7d or 24h."
         ),
     ] = "7d",
+    platform: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--platform",
+            help="Repair only linux/amd64 or linux/arm64. Repeatable. Defaults to both.",
+        ),
+    ] = None,
     images_only: Annotated[
         bool,
         typer.Option(
-            help="Build and stage missing native images without publishing manifests."
+            help="Build and stage missing images without publishing manifests."
         ),
     ] = False,
     manifests_only: Annotated[
@@ -1942,15 +1949,19 @@ def repair_containers(
 ) -> None:
     """Repair recent Bioconda containers and their exact-build and multi-arch Quay refs.
 
-    Builds only on the native architecture. For multi-platform CI run
-    --images-only on each runner, then --manifests-only on one runner.
+    Cross-platform builds require emulation. For native CI builds, run
+    --images-only with each runner's --platform, then --manifests-only once.
     """
     import time
 
     from .conda.repodata import PackageQuery, RepoData
     from .containers import container_manifests
-    from .containers.repair import Repair, RepairMode, RepairOptions
+    from .containers.repair import REPAIR_PLATFORMS, Repair, RepairMode, RepairOptions
 
+    if platform and not set(platform).issubset(REPAIR_PLATFORMS):
+        raise typer.BadParameter(
+            "Expected linux/amd64 or linux/arm64", param_hint="--platform"
+        )
     if images_only and manifests_only:
         raise typer.BadParameter(
             "--images-only and --manifests-only are mutually exclusive"
@@ -1982,12 +1993,21 @@ def repair_containers(
     elif manifests_only:
         mode = RepairMode.MANIFESTS_ONLY
     options = RepairOptions(
-        since_ms=cutoff, mode=mode, dry_run=dry_run, use_existing_auth=use_existing_auth
+        since_ms=cutoff,
+        platforms=frozenset(map(ContainerPlatform, platform))
+        if platform
+        else REPAIR_PLATFORMS,
+        mode=mode,
+        dry_run=dry_run,
+        use_existing_auth=use_existing_auth,
     )
     RepoData.register_config(Config(channels=[Channel("bioconda")]))
     query = PackageQuery(
         names=tuple(package) if package else None,
-        subdirs=(PackageSubdir.LINUX_64, PackageSubdir.LINUX_AARCH64, "noarch"),
+        subdirs=(
+            *(target.to_subdir() for target in sorted(options.platforms)),
+            "noarch",
+        ),
     )
     if Repair(options=options, creds=creds).run(RepoData().get_packages(query)):
         raise typer.Exit(1)
