@@ -143,8 +143,8 @@ def test_native_rebuild_and_staging_only(monkeypatch, registry):
         repair, "download_package", lambda pkg, root: root / pkg.filename
     )
     monkeypatch.setattr(
-        pkg_test,
-        "read_container_requirements",
+        pkg_test.ContainerRequirements,
+        "from_package",
         lambda path: pkg_test.ContainerRequirements(extended_base=True),
     )
     build = Mock()
@@ -214,9 +214,9 @@ def test_embedded_recipe(tmp_path, filename, body):
         info = tarfile.TarInfo(f"info/recipe/{filename}")
         info.size = len(body)
         archive.addfile(info, io.BytesIO(body.encode()))
-    assert pkg_test.read_container_requirements(path) == pkg_test.ContainerRequirements(
-        extended_base=True
-    )
+    assert pkg_test.ContainerRequirements.from_package(
+        path
+    ) == pkg_test.ContainerRequirements(extended_base=True)
 
 
 def test_checksum_failure_prevents_build(monkeypatch, registry, tmp_path):
@@ -294,7 +294,7 @@ def test_noarch_manifest_is_published_once_per_tag(monkeypatch, registry):
             {"additional_platforms": ["linux-aarch64"]}
         )
     )
-    monkeypatch.setattr(pkg_test, "read_container_requirements", settings)
+    monkeypatch.setattr(pkg_test.ContainerRequirements, "from_package", settings)
     for platform in (AMD64, ARM64):
         registry[manifests.platform_ref(ref, platform)] = {
             platform: f"{platform}-digest"

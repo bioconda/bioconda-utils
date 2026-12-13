@@ -11,6 +11,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 import rattler_build as rb
 import yaml
@@ -37,12 +38,6 @@ DEFAULT_CHANNELS: tuple[Channel, ...] = (
 )
 
 
-def container_base_image(extended: bool) -> str:
-    if extended:
-        return "quay.io/bioconda/base-glibc-debian-bash:3.1"
-    return "quay.io/bioconda/base-glibc-busybox-bash:3.1"
-
-
 @dataclass(frozen=True)
 class ContainerRequirements:
     """Container settings from a rendered package recipe."""
@@ -50,8 +45,14 @@ class ContainerRequirements:
     extended_base: bool = False
     additional_platforms: frozenset[PackageSubdir] = frozenset()
 
+    @property
+    def base_image(self) -> str:
+        if self.extended_base:
+            return "quay.io/bioconda/base-glibc-debian-bash:3.1"
+        return "quay.io/bioconda/base-glibc-busybox-bash:3.1"
+
     @classmethod
-    def from_extra(cls, extra: object) -> "ContainerRequirements":
+    def from_extra(cls, extra: object) -> Self:
         if extra is None:
             return cls()
         if not isinstance(extra, Mapping):
@@ -71,31 +72,33 @@ class ContainerRequirements:
             raise TypeError("Expected a list of strings for extra.additional-platforms")
         return cls(extended, frozenset(normalize_additional_platforms(platforms)))
 
+    @classmethod
+    def from_package(cls, package_path: Path) -> Self:
+        """Read only the embedded conda-build or rattler-build recipe from a package."""
+        from conda_package_streaming.package_streaming import stream_conda_info
 
-def read_container_requirements(package_path: Path) -> ContainerRequirements:
-    """Read only the embedded conda-build or rattler-build recipe from a package."""
-    from conda_package_streaming.package_streaming import stream_conda_info
-
-    for archive, member in stream_conda_info(package_path):
-        if (
-            member.name
-            not in ("info/recipe/meta.yaml", "info/recipe/rendered_recipe.yaml")
-            or not member.isfile()
-        ):
-            continue
-        stream = archive.extractfile(member)
-        if stream is None:
-            continue
-        with stream:
-            recipe: object = yaml.safe_load(stream)
-        if member.name.endswith("rendered_recipe.yaml") and isinstance(recipe, Mapping):
-            recipe = recipe.get("recipe")
-        if not isinstance(recipe, Mapping) or not isinstance(
-            recipe.get("package"), Mapping
-        ):
-            raise TypeError(f"Invalid recipe in {package_path.name}")
-        return ContainerRequirements.from_extra(recipe.get("extra"))
-    raise ValueError(f"No rendered recipe in {package_path.name}")
+        for archive, member in stream_conda_info(package_path):
+            if (
+                member.name
+                not in ("info/recipe/meta.yaml", "info/recipe/rendered_recipe.yaml")
+                or not member.isfile()
+            ):
+                continue
+            stream = archive.extractfile(member)
+            if stream is None:
+                continue
+            with stream:
+                recipe: object = yaml.safe_load(stream)
+            if member.name.endswith("rendered_recipe.yaml") and isinstance(
+                recipe, Mapping
+            ):
+                recipe = recipe.get("recipe")
+            if not isinstance(recipe, Mapping) or not isinstance(
+                recipe.get("package"), Mapping
+            ):
+                raise TypeError(f"Invalid recipe in {package_path.name}")
+            return cls.from_extra(recipe.get("extra"))
+        raise ValueError(f"No rendered recipe in {package_path.name}")
 
 
 def get_test_command(path: Path) -> str:

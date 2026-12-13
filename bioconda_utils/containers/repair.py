@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Self
 
 import requests
 
@@ -57,6 +58,24 @@ class PlatformBuildHistory:
     newest: PackageRecord
     older: tuple[PackageRecord, ...]
 
+    @classmethod
+    def from_records(
+        cls, platform: ContainerPlatform, records: Iterable[PackageRecord]
+    ) -> Self:
+        """Order one platform's builds and reject ambiguous revisions."""
+        revisions: dict[int, PackageRecord] = {}
+        for pkg in records:
+            previous = revisions.get(pkg.build_number)
+            if previous is not None:
+                raise ValueError(
+                    f"Conflicting builds on {platform}: {previous.filename} and {pkg.filename}"
+                )
+            revisions[pkg.build_number] = pkg
+        newest, *older = sorted(
+            revisions.values(), key=lambda p: p.build_number, reverse=True
+        )
+        return cls(newest, tuple(older))
+
     def repair_targets(self, options: RepairOptions) -> Iterator[PackageRecord]:
         """Manifest repair also needs the latest image outside the build window."""
         if options.mode != RepairMode.IMAGES_ONLY or options.in_window(self.newest):
@@ -94,7 +113,7 @@ def select_builds(
     noarch: Mapping[PkgBuildRef, ContainerRequirements],
 ) -> dict[ContainerPlatform, PlatformBuildHistory]:
     """Resolve a single alias from package records and validated noarch settings."""
-    revisions: dict[ContainerPlatform, dict[int, PackageRecord]] = defaultdict(dict)
+    by_platform: dict[ContainerPlatform, list[PackageRecord]] = defaultdict(list)
     for pkg in records:
         if parse_standard_build_string(pkg.build)[1] != pkg.build_number:
             raise ValueError(f"Build number mismatch for {pkg.filename}")
@@ -108,19 +127,11 @@ def select_builds(
         else:
             platforms = [package_subdir_to_container_platform(pkg.subdir)]
         for platform in platforms:
-            previous = revisions[platform].get(pkg.build_number)
-            if previous:
-                raise ValueError(
-                    f"Conflicting builds on {platform}: {previous.filename} and {pkg.filename}"
-                )
-            revisions[platform][pkg.build_number] = pkg
-    histories = {}
-    for platform, builds in revisions.items():
-        newest, *older = sorted(
-            builds.values(), key=lambda p: p.build_number, reverse=True
-        )
-        histories[platform] = PlatformBuildHistory(newest, tuple(older))
-    return histories
+            by_platform[platform].append(pkg)
+    return {
+        platform: PlatformBuildHistory.from_records(platform, builds)
+        for platform, builds in by_platform.items()
+    }
 
 
 def download_package(pkg: PackageRecord, root: Path) -> Path:
@@ -190,14 +201,14 @@ class Repair:
             raise RuntimeError(f"Missing {staging}, cannot build in this run")
         path = download_package(pkg, root)
         if requirements is None:
-            requirements = pkg_test.read_container_requirements(path)
+            requirements = ContainerRequirements.from_package(path)
         if self.options.dry_run:
             logger.info("Would build, test and upload %s", staging)
             self.built += 1
             return None
         pkg_test.build_and_test_mulled_image(
             path,
-            base_image=pkg_test.container_base_image(requirements.extended_base),
+            base_image=requirements.base_image,
             target_platform=platform,
         )
         record = upload.mulled_upload(
@@ -232,7 +243,7 @@ class Repair:
             records = [pkg for pkg in records if pkg.build_number in revisions]
 
         noarch = {
-            pkg.build_ref: pkg_test.read_container_requirements(
+            pkg.build_ref: ContainerRequirements.from_package(
                 download_package(pkg, root)
             )
             for pkg in records

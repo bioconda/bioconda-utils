@@ -273,7 +273,7 @@ def build(
 
     logger.info("BUILD START %s", recipe)
 
-    use_base_image = None
+    container_requirements = pkg_test.ContainerRequirements()
 
     args: list[str] = []
     rattler_args: list[str] = []
@@ -297,8 +297,10 @@ def build(
         package_name = meta.meta["package"]["name"]
 
         is_noarch = bool(meta.get_value("build/noarch", default=False))
-        use_base_image = meta.get_value("extra/container", {}).get(
-            "extended-base", False
+        container_requirements = pkg_test.ContainerRequirements(
+            extended_base=bool(
+                meta.get_value("extra/container", {}).get("extended-base", False)
+            )
         )
     elif recipe.build_system == BuildSystem.RATTLER:
         # We only need the rattler_args when building with docker_builder. When building without
@@ -322,7 +324,7 @@ def build(
             rattler_args += ["--skip-existing", "all"]
 
         logger.debug("Build and Channel Args: %s", rattler_args)
-    base_image = pkg_test.container_base_image(bool(use_base_image))
+    base_image = container_requirements.base_image
 
     build_failure_record = BuildFailureRecord(recipe.path)
     build_failure_record_existed_before_build = build_failure_record.exists()
