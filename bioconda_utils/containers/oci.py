@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import tomllib
+from pathlib import Path
 
 from .._types import (
     ContainerPlatform,
@@ -42,6 +44,32 @@ def skopeo_env() -> dict[str, str]:
     ssl_dir = env_root() / "ssl"
     if ssl_dir.is_dir():
         env["SSL_CERT_DIR"] = str(ssl_dir)
+    # Conda ships a v1 default that recent skopeo rejects. Only translate
+    # that exact default, preserving user overrides and registry policies.
+    packaged = env_root() / "etc/containers/registries.conf"
+    user = (
+        Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        / "containers/registries.conf"
+    )
+    if (
+        "CONTAINERS_REGISTRIES_CONF" not in env
+        and not user.exists()
+        and packaged.is_file()
+        and (env_root() / "bin/skopeo").is_file()
+    ):
+        config = tomllib.loads(packaged.read_text())
+        if config == {
+            "registries": {
+                "search": {
+                    "registries": ["docker.io", "quay.io", "registry.fedoraproject.org"]
+                },
+                "insecure": {"registries": []},
+                "block": {"registries": []},
+            }
+        }:
+            env["CONTAINERS_REGISTRIES_CONF"] = str(
+                Path(__file__).with_name("registries.conf")
+            )
     return env
 
 

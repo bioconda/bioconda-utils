@@ -230,6 +230,9 @@ class RepodataRecord:
     build: str
     build_number: int
     depends: tuple[str, ...] | None
+    filename: str = ""
+    sha256: str | None = None
+    timestamp: int | None = None  # Unix milliseconds
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -241,7 +244,7 @@ class PackageRecord(RepodataRecord):
 
 
 def parse_repodata_record(
-    raw: object, *, default_name: str | None = None
+    raw: object, *, filename: str = "", default_name: str | None = None
 ) -> RepodataRecord:
     """Validate and normalize one repodata package record.
 
@@ -271,7 +274,14 @@ def parse_repodata_record(
         normalized_depends = tuple(depends)
     else:
         raise TypeError("package record has no valid depends list")
+    checksum = raw.get("sha256")
+    if isinstance(checksum, bytes):  # CEP-16 shards use binary hashes
+        checksum = checksum.hex()
+    timestamp = raw.get("timestamp")
     return RepodataRecord(
+        filename=filename,
+        sha256=checksum if isinstance(checksum, str) else None,
+        timestamp=int(timestamp) if isinstance(timestamp, (int, float)) else None,
         name=name,
         version=str(version),
         build=build,

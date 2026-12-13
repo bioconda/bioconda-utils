@@ -175,8 +175,10 @@ class ShardClient:
             packages.update(raw_conda_packages)
 
             records = tuple(
-                parse_repodata_record(raw_record, default_name=package_name)
-                for raw_record in packages.values()
+                parse_repodata_record(
+                    raw_record, filename=filename, default_name=package_name
+                )
+                for filename, raw_record in packages.items()
             )
         except (
             zstandard.ZstdError,

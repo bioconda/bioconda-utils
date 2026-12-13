@@ -291,7 +291,7 @@ def run(
                     returncode,
                     " ".join(masked_cmds),
                 )
-            if not live:
+            if not live and not quiet_failure:
                 logger.error("STDOUT+STDERR:\n%s", output)
             if check:
                 raise sp.CalledProcessError(returncode, masked_cmds, output=output)

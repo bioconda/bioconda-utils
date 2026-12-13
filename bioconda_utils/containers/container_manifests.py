@@ -384,6 +384,7 @@ def reconcile_manifest(
     platforms: Iterable[ContainerPlatform] = ALL_CONTAINER_PLATFORMS,
     *,
     creds: str | None = None,
+    expected_current: dict[ContainerPlatform, str] | None = None,
 ) -> bool:
     """Publish one canonical manifest from uploaded image records.
 
@@ -396,6 +397,9 @@ def reconcile_manifest(
     requested = tuple(dict.fromkeys(platforms))
     record_map = {r.platform: r for r in records}
     current = _current_descriptors(canonical_ref, creds)
+
+    if expected_current is not None and (current or {}) != expected_current:
+        raise RuntimeError(f"Manifest changed during repair: {canonical_ref}")
 
     descriptors: list[ManifestDescriptor] = []
     for platform in requested:

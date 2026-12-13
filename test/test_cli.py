@@ -76,6 +76,7 @@ def test_all_commands_render_help():
         "handle-merged-pr",
         "lint",
         "list-build-failures",
+        "repair-containers",
         "update-pinning",
     }
     for command_name in root.commands:

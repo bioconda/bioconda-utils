@@ -1906,6 +1906,81 @@ def handle_merged_pr(
     sys.exit(0 if success else 1)
 
 
+@app.command("repair-containers")
+def repair_containers(
+    package: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--package", help="Limit to these Bioconda package names. Repeatable."
+        ),
+    ] = None,
+    since: Annotated[
+        str,
+        typer.Option(
+            help="Look back this many days or hours by package timestamp, e.g. 7d or 24h."
+        ),
+    ] = "7d",
+    images_only: Annotated[
+        bool,
+        typer.Option(
+            help="Build and stage missing native images without publishing manifests."
+        ),
+    ] = False,
+    manifests_only: Annotated[
+        bool, typer.Option(help="Only reconcile manifests from existing images.")
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option(help="Inspect packages and Quay without building or publishing."),
+    ] = False,
+    use_existing_auth: UseExistingAuthOpt = False,
+    cache: CacheOpt = None,
+    refresh_repodata: RefreshRepodataOpt = False,
+    loglevel: LoglevelOpt = "info",
+    logfile: LogfileOpt = None,
+    logfile_level: LogfileLevelOpt = "debug",
+) -> None:
+    """Repair recent Bioconda containers and exact and shared Quay tags.
+
+    Builds only on the native architecture. For multi-platform CI run
+    --images-only on each runner, then --manifests-only on one runner.
+    """
+    import time
+
+    from .containers import container_manifests, repair
+
+    if images_only and manifests_only:
+        raise typer.BadParameter(
+            "--images-only and --manifests-only are mutually exclusive"
+        )
+    match = re.fullmatch(r"([1-9][0-9]*)([dh])", since)
+    if not match:
+        raise typer.BadParameter(
+            "Expected a positive duration such as 7d or 24h", param_hint="--since"
+        )
+    cutoff = (
+        int(time.time() * 1000)
+        - int(match[1]) * {"d": 86400000, "h": 3600000}[match[2]]
+    )
+    _setup_runtime(loglevel, logfile, logfile_level)
+    _configure_caches(cache, refresh_repodata)
+    try:
+        creds = (
+            container_manifests.registry_creds()
+            if dry_run
+            else container_manifests.resolve_registry_creds(
+                use_existing_auth=use_existing_auth
+            )
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    job = repair.Repair(
+        cutoff, dry_run, images_only, manifests_only, use_existing_auth, creds
+    )
+    if job.run(repair.discover(package or [], cutoff)):
+        raise typer.Exit(1)
+
+
 @app.command("create-mulled-manifests")
 def create_mulled_manifests(
     record_paths: Annotated[

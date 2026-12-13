@@ -96,7 +96,16 @@ class PackageQuery:
 _ALL_PACKAGES = PackageQuery()
 
 type _PackageColumn = Literal[
-    "name", "version", "build", "build_number", "depends", "channel", "subdir"
+    "name",
+    "version",
+    "build",
+    "build_number",
+    "depends",
+    "filename",
+    "sha256",
+    "timestamp",
+    "channel",
+    "subdir",
 ]
 
 
@@ -207,13 +216,13 @@ class RepoData:
             connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
             # Bound private page caches. The OS shares file pages across workers.
             connection.execute("PRAGMA cache_size=-512")
-            if connection.execute("PRAGMA user_version").fetchone()[0] != 2:
+            if connection.execute("PRAGMA user_version").fetchone()[0] != 3:
                 raise sqlite3.DatabaseError("incompatible repodata cache")
             fetched_at = connection.execute(
                 "SELECT fetched_at FROM metadata"
             ).fetchone()[0]
             connection.execute(
-                "SELECT name, version, build, build_number, depends FROM packages LIMIT 0"
+                "SELECT name, version, build, build_number, depends, filename, sha256, timestamp FROM packages LIMIT 0"
             )
             if self._is_fresh(fetched_at):
                 return connection
@@ -244,7 +253,7 @@ class RepoData:
     ) -> Iterator[RepodataRecord]:
         for filename, raw_record in packages.items():
             try:
-                yield parse_repodata_record(raw_record)
+                yield parse_repodata_record(raw_record, filename=filename)
             except TypeError as exc:
                 raise ValueError(
                     f"Invalid package record {filename!r} in {subdir} repodata: {exc}"
@@ -265,10 +274,10 @@ class RepoData:
                 (fetched_at, subdir),
             )
             connection.execute(
-                "CREATE TABLE packages (name TEXT, version TEXT, build TEXT, build_number INTEGER, depends TEXT)"
+                "CREATE TABLE packages (name TEXT, version TEXT, build TEXT, build_number INTEGER, depends TEXT, filename TEXT, sha256 TEXT, timestamp INTEGER)"
             )
             connection.executemany(
-                "INSERT INTO packages VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO packages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     (
                         record.name,
@@ -276,6 +285,9 @@ class RepoData:
                         record.build,
                         record.build_number,
                         json.dumps(record.depends),
+                        record.filename,
+                        record.sha256,
+                        record.timestamp,
                     )
                     for record in records
                 ),
@@ -283,7 +295,7 @@ class RepoData:
             connection.execute(
                 "CREATE INDEX package_lookup ON packages (name, version, build_number, build)"
             )
-            connection.execute("PRAGMA user_version=2")
+            connection.execute("PRAGMA user_version=3")
 
     @classmethod
     def _write_cache(
@@ -417,13 +429,27 @@ class RepoData:
         matching the normalized records written to the cache.
         """
         records = []
-        for name, version, build, build_number, depends, channel, subdir in self._query(
+        for (
+            name,
+            version,
+            build,
+            build_number,
+            depends,
+            filename,
+            sha256_value,
+            timestamp,
+            channel,
+            subdir,
+        ) in self._query(
             (
                 "name",
                 "version",
                 "build",
                 "build_number",
                 "depends",
+                "filename",
+                "sha256",
+                "timestamp",
                 "channel",
                 "subdir",
             ),
@@ -436,6 +462,9 @@ class RepoData:
                     version=version,
                     build=build,
                     build_number=build_number,
+                    filename=filename,
+                    sha256=sha256_value,
+                    timestamp=timestamp,
                     depends=None if dependencies is None else tuple(dependencies),
                     channel=Channel(channel),
                     subdir="noarch" if subdir == "noarch" else PackageSubdir(subdir),
@@ -514,6 +543,9 @@ class RepoData:
                 "build",
                 "build_number",
                 "depends",
+                "filename",
+                "sha256",
+                "timestamp",
                 "channel",
                 "subdir",
             }

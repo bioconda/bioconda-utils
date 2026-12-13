@@ -99,3 +99,37 @@ downloads, API lookups, and rattler-build use internal subdirectories under
 that shared root.
 `--cache` now takes a directory; the old filename-prefix and pickle cache
 formats and the separate `--repodata-cache` option are no longer supported.
+
+## Repairing Bioconda containers
+
+Preview the last seven days of package builds without writing to Quay.
+
+```bash
+bioconda-utils repair-containers --dry-run --since 7d
+bioconda-utils repair-containers --dry-run --package multiqc --since 90d
+```
+
+The default window is seven days, measured from the Conda package timestamp.
+Repeat `--package` to restrict the scan. Use `--refresh-repodata` to bypass
+cached repository data. The command reads the embedded recipe from verified
+package downloads, so it needs no recipes checkout.
+
+For a native build on each architecture, run the first command on both Linux
+amd64 and arm64. Once both jobs finish, run the second command on one host.
+
+```bash
+bioconda-utils repair-containers --images-only --since 7d
+bioconda-utils repair-containers --manifests-only --since 7d
+```
+
+Without either flag, repair builds and tests missing native images and publishes
+manifests. Writes require Quay credentials or `--use-existing-auth`. Only run
+image builds on workers suitable for executing package tests. Noarch packages
+target amd64 and opt into arm64 via recipe metadata. The infrastructure package
+`bioconda-repodata-patches` and unsupported build strings are excluded.
+
+The newest build number wins independently for each platform and variant.
+Older builds can supply an existing image outside the window. Repair never
+rebuilds them outside the window. Conflicting builds, missing required images
+and shared digests that cannot be identified as older builds cause a nonzero
+exit while independent groups continue. Serialize manifest writers in CI.

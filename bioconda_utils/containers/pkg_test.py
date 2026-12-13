@@ -34,6 +34,12 @@ DEFAULT_CHANNELS: tuple[Channel, ...] = (
 )
 
 
+def container_base_image(extended: bool) -> str:
+    if extended:
+        return "quay.io/bioconda/base-glibc-debian-bash:3.1"
+    return "quay.io/bioconda/base-glibc-busybox-bash:3.1"
+
+
 def get_test_command(path: Path) -> str:
     """Extract tests from a built package"""
     # Deferred: conda-build/conda-package-streaming are heavy imports that the

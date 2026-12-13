@@ -322,10 +322,7 @@ def build(
             rattler_args += ["--skip-existing", "all"]
 
         logger.debug("Build and Channel Args: %s", rattler_args)
-    if use_base_image:
-        base_image = "quay.io/bioconda/base-glibc-debian-bash:3.1"
-    else:
-        base_image = "quay.io/bioconda/base-glibc-busybox-bash:3.1"
+    base_image = pkg_test.container_base_image(bool(use_base_image))
 
     build_failure_record = BuildFailureRecord(recipe.path)
     build_failure_record_existed_before_build = build_failure_record.exists()
