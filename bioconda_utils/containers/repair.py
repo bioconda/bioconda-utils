@@ -84,17 +84,18 @@ class PlatformBuildHistory:
         yield from filter(options.in_window, self.older)
 
 
-def group_packages(
+def group_by_multiarch_ref(
     records: Iterable[PackageRecord], options: RepairOptions
 ) -> dict[str, list[PackageRecord]]:
-    """Group records into the full build history of each affected image alias.
+    """Group records into the full build history of each affected multi-arch ref.
 
-    An alias is the multi-arch tag shared by all builds of one package version
-    and variant (e.g. ``quay.io/biocontainers/samtools:1.24`` or
-    ``.../htseq:2.1.2--py310``). Only aliases with at least one build inside
-    the repair window are returned, but their complete history is kept so
-    out-of-window images can still be matched by digest. Within an alias a
-    build appears once per ``(subdir, build_ref)``, preferring ``.conda``
+    A multi-arch ref carries the multi-arch tag for one package version and variant
+    (e.g. ``quay.io/biocontainers/samtools:1.24`` or
+    ``.../htseq:2.1.2--py310``), as opposed to the exact build ref
+    ``.../samtools:1.24--h9dcdb79_1``. Only multi-arch refs with at least one
+    build inside the repair window are returned, but their complete history is
+    kept so out-of-window images can still be matched by digest. Within one
+    ref a build appears once per ``(subdir, build_ref)``, preferring ``.conda``
     archives. Repodata patches are skipped: they have no container image.
     """
     groups: dict[str, dict[tuple[Subdir, PkgBuildRef], PackageRecord]] = defaultdict(
@@ -105,17 +106,22 @@ def group_packages(
         if pkg.name == "bioconda-repodata-patches":
             continue
         try:
-            alias = manifests.multiarch_ref(canonical_image_ref(pkg.build_ref, TARGET))
+            multiarch_ref = manifests.multiarch_ref(
+                canonical_image_ref(pkg.build_ref, TARGET)
+            )
         except UnsupportedBuildString as exc:
             if options.in_window(pkg):
                 logger.warning("Skipping %s: %s", pkg.filename, exc)
             continue
         key = (pkg.subdir, pkg.build_ref)
-        if key not in groups[alias] or pkg.filename.endswith(".conda"):
-            groups[alias][key] = pkg
+        if key not in groups[multiarch_ref] or pkg.filename.endswith(".conda"):
+            groups[multiarch_ref][key] = pkg
         if options.in_window(pkg):
-            affected.add(alias)
-    return {alias: list(groups[alias].values()) for alias in sorted(affected)}
+            affected.add(multiarch_ref)
+    return {
+        multiarch_ref: list(groups[multiarch_ref].values())
+        for multiarch_ref in sorted(affected)
+    }
 
 
 def select_builds(
@@ -123,7 +129,7 @@ def select_builds(
     noarch: Mapping[PkgBuildRef, ContainerSettings],
     options: RepairOptions,
 ) -> dict[ContainerPlatform, PlatformBuildHistory]:
-    """Resolve a single alias from package records and validated noarch settings."""
+    """Resolve a single multi-arch ref from package records and validated noarch settings."""
     by_platform: dict[ContainerPlatform, list[PackageRecord]] = defaultdict(list)
     for pkg in records:
         if parse_standard_build_string(pkg.build)[1] != pkg.build_number:
@@ -197,7 +203,7 @@ class Repair:
         """Reuse an image or stage a new one. Only a dry-run build has no record.
 
         ``published_digests`` is the registry state already observed for the
-        canonical tag; if *platform* is present, its image needs no build.
+        canonical ref; if *platform* is present, its image needs no build.
         """
         ref = canonical_image_ref(pkg.build_ref, TARGET)
         if platform in published_digests:
@@ -246,8 +252,9 @@ class Repair:
         return False
 
     def repair_group(
-        self, alias: str, records: list[PackageRecord], root: Path
+        self, multiarch_ref: str, records: list[PackageRecord], root: Path
     ) -> None:
+        """Reconcile the images and manifests published under one multi-arch ref."""
         images_only = self.options.mode == RepairMode.IMAGES_ONLY
         if images_only:
             # Staging needs no historical images. Retain every peer of a recent
@@ -266,7 +273,7 @@ class Repair:
         published_digests: dict[str, dict[ContainerPlatform, str]] = {}
         updates: dict[str, list[MulledImageRecord]] = {}
         if not images_only:
-            published_digests[alias] = self.inspect(alias)
+            published_digests[multiarch_ref] = self.inspect(multiarch_ref)
 
         for platform, history in histories.items():
             if images_only and platform != native_container_platform():
@@ -281,50 +288,53 @@ class Repair:
                 )
                 if images_only:
                     continue
-                tags = (ref, alias) if pkg == history.newest else (ref,)
-                for tag in tags:
-                    existing = published_digests[tag].get(platform)
+                refs = (ref, multiarch_ref) if pkg == history.newest else (ref,)
+                for update_ref in refs:
+                    existing = published_digests[update_ref].get(platform)
                     if image is not None and existing == image.digest:
                         continue
                     if existing and not self.matches_older_build(
                         existing, platform, history.older
                     ):
                         raise RuntimeError(
-                            f"Preserving unidentified digest {existing} on {platform} at {tag}"
+                            f"Preserving unidentified digest {existing} on "
+                            f"{platform} at {update_ref}"
                         )
-                    # A dry run counts the tag even if its image is still missing.
-                    pending = updates.setdefault(tag, [])
+                    # A dry run counts the ref even if its image is still missing.
+                    pending = updates.setdefault(update_ref, [])
                     if image is not None:
                         pending.append(image)
 
-        # Both platforms may share an exact tag. Publish each tag once after
-        # checking all conflicts, with the shared alias last.
-        for tag in sorted(updates, key=lambda tag: tag == alias):
-            self.publish_manifest(tag, updates[tag], published_digests[tag])
+        # Both platforms may share a canonical ref. Publish each ref once after
+        # checking all conflicts, with the multi-arch ref last.
+        for publish_ref in sorted(updates, key=lambda ref: ref == multiarch_ref):
+            self.publish_manifest(
+                publish_ref, updates[publish_ref], published_digests[publish_ref]
+            )
 
     def publish_manifest(
         self,
-        tag: str,
+        ref: str,
         images: list[MulledImageRecord],
         published_digests: dict[ContainerPlatform, str],
     ) -> None:
         if self.options.dry_run:
-            logger.info("Would update %s", tag)
+            logger.info("Would update %s", ref)
         elif not manifests.reconcile_manifest(
-            tag, images, creds=self.creds, expected_current=published_digests
+            ref, images, creds=self.creds, expected_current=published_digests
         ):
             return
         self.changed += 1
 
     def run(self, records: Iterable[PackageRecord]) -> int:
-        groups = group_packages(records, self.options)
+        groups = group_by_multiarch_ref(records, self.options)
         failed = 0
-        for alias, packages in groups.items():
+        for multiarch_ref, packages in groups.items():
             try:
                 with TemporaryDirectory() as tmp:
-                    self.repair_group(alias, packages, Path(tmp))
+                    self.repair_group(multiarch_ref, packages, Path(tmp))
             except Exception as exc:  # noqa: BLE001 - isolate independent registry groups
-                logger.error("Repair failed for %s: %s", alias, exc)
+                logger.error("Repair failed for %s: %s", multiarch_ref, exc)
                 failed += 1
         logger.info(
             "%s%d groups, %d images, %d manifest updates, %d failures",

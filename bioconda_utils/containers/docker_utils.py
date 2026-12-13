@@ -248,7 +248,7 @@ class DockerCalledProcessError(sp.CalledProcessError):
 class RecipeBuilder:
     def __init__(
         self,
-        tag: str = "tmp-bioconda-builder",
+        image_name: str = "tmp-bioconda-builder",
         container_recipe: str = "/opt/recipe",
         container_staging: str = "/opt/host-conda-bld",
         requirements: Path | None = None,
@@ -270,9 +270,9 @@ class RecipeBuilder:
 
         Parameters
         ----------
-        tag : str
-            Tag to be used for the custom-build docker container. Mostly for
-            debugging purposes when you need to inspect the container.
+        image_name : str
+            Image name to use for the custom-build docker container. Mostly
+            for debugging purposes when you need to inspect the container.
 
         container_recipe : str
             Directory to which the host's recipe will be exported. Will be
@@ -369,7 +369,7 @@ class RecipeBuilder:
         self.build_image = build_image
         self.image_build_dir = image_build_dir
         self.docker_base_image = docker_base_image
-        self.docker_temp_image = tag
+        self.docker_temp_image = image_name
 
         # find and store user info
         uid = os.getuid()
@@ -539,7 +539,7 @@ class RecipeBuilder:
             )
             raise
 
-        logger.info("DOCKER: Built docker image tag=%s", self.docker_temp_image)
+        logger.info("DOCKER: Built docker image %s", self.docker_temp_image)
         if self.image_build_dir is None:
             shutil.rmtree(build_dir)
         return p

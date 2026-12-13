@@ -93,7 +93,7 @@ def test_multiarch_ref_rejects_unsupported_build_string(ref):
         container_manifests.multiarch_ref(ref)
 
 
-def test_reconcile_manifests_rejects_unsupported_multiarch_alias(monkeypatch):
+def test_reconcile_manifests_rejects_unsupported_build_string(monkeypatch):
     canonical = "quay.io/biocontainers/sra-tools:3.4.1--2_linux_64"
     records = [
         MulledImageRecord(
@@ -118,7 +118,7 @@ def test_reconcile_manifests_rejects_unsupported_multiarch_alias(monkeypatch):
 def test_reconcile_manifests_creates_multiarch_index_from_different_build_hashes(
     monkeypatch,
 ):
-    """Two architectures with different build strings combine under one multi-arch tag."""
+    """Two architectures with different build strings combine under one multi-arch ref."""
     records = [
         MulledImageRecord(
             canonical_ref=f"quay.io/biocontainers/samtools:1.24--{build}",
@@ -140,23 +140,23 @@ def test_reconcile_manifests_creates_multiarch_index_from_different_build_hashes
 
     assert container_manifests.reconcile_manifests(records) == (3, 3)
     refs = {ref for ref, _ in calls}
-    # Two exact per-arch tags + one multi-arch tag
+    # Two exact build refs + one multi-arch ref
     assert refs == {
         "quay.io/biocontainers/samtools:1.24--h9dcdb79_1",
         "quay.io/biocontainers/samtools:1.24--h391949c_1",
         "quay.io/biocontainers/samtools:1.24",
     }
-    # The multi-arch call gets both records
+    # The multi-arch ref gets both records
     multiarch_call = next(
         c for c in calls if c[0] == "quay.io/biocontainers/samtools:1.24"
     )
     assert len(multiarch_call[1]) == 2
 
 
-def test_reconcile_manifests_separates_variant_matrix_into_distinct_multiarch_tags(
+def test_reconcile_manifests_separates_variant_matrix_into_distinct_multiarch_refs(
     monkeypatch,
 ):
-    """Different python variants produce different multi-arch tags."""
+    """Different python variants produce different multi-arch refs."""
     records = [
         MulledImageRecord(
             canonical_ref=f"quay.io/biocontainers/htseq:2.1.2--{build}",

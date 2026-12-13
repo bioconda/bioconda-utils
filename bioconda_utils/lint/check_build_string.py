@@ -1,4 +1,4 @@
-"""Checks for build strings that cannot be grouped into shared manifests."""
+"""Checks for build strings that cannot be grouped into multi-arch tags."""
 
 from __future__ import annotations
 
@@ -34,9 +34,9 @@ def _normalize_build_string_template(raw: str) -> str | None:
 
 
 class manifest_build_string(LintCheck):
-    """The build string cannot be used for shared multi-arch manifests
+    """The build string cannot be used for a multi-arch tag
 
-    The shared manifest tag strips the build hash and keeps only the
+    The multi-arch tag strips the build hash and keeps only the
     platform-independent variant prefix.  That requires a build string of the
     form::
 

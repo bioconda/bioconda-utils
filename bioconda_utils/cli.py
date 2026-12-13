@@ -1940,7 +1940,7 @@ def repair_containers(
     logfile: LogfileOpt = None,
     logfile_level: LogfileLevelOpt = "debug",
 ) -> None:
-    """Repair recent Bioconda containers and exact and shared Quay tags.
+    """Repair recent Bioconda containers and their exact-build and multi-arch Quay refs.
 
     Builds only on the native architecture. For multi-platform CI run
     --images-only on each runner, then --manifests-only on one runner.

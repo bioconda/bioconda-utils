@@ -18,7 +18,7 @@ from bioconda_utils.containers.repair import (
     Repair,
     RepairMode,
     RepairOptions,
-    group_packages,
+    group_by_multiarch_ref,
     manifests,
 )
 
@@ -74,8 +74,8 @@ def test_repair_keeps_old_platform_and_is_idempotent(registry):
     old = package("h1111111_0", 1)
     arm = package("h2222222_0", 1, PackageSubdir.LINUX_AARCH64)
     records = [new, old, arm]
-    (alias,) = group_packages(records, job().options)
-    registry[alias] = {AMD64: "old", ARM64: "arm"}
+    (multiarch_ref,) = group_by_multiarch_ref(records, job().options)
+    registry[multiarch_ref] = {AMD64: "old", ARM64: "arm"}
     registry[canonical_image_ref(old.build_ref, TARGET)] = {AMD64: "old"}
     registry[canonical_image_ref(arm.build_ref, TARGET)] = {ARM64: "arm"}
     registry[
@@ -85,7 +85,7 @@ def test_repair_keeps_old_platform_and_is_idempotent(registry):
     assert plan.run(records) == 0 and plan.changed == 2
     assert canonical_image_ref(new.build_ref, TARGET) not in registry
     assert job(mode=RepairMode.MANIFESTS_ONLY).run(records) == 0
-    assert registry[alias] == {AMD64: "new", ARM64: "arm"}
+    assert registry[multiarch_ref] == {AMD64: "new", ARM64: "arm"}
     assert registry[canonical_image_ref(new.build_ref, TARGET)] == {AMD64: "new"}
     second = job()
     assert second.run(records) == 0 and second.changed == 0
@@ -94,11 +94,11 @@ def test_repair_keeps_old_platform_and_is_idempotent(registry):
 def test_preserve_unknown_digest(registry):
     pkg = package()
     records = [pkg]
-    (alias,) = group_packages(records, job().options)
-    registry[alias] = {AMD64: "unknown"}
+    (multiarch_ref,) = group_by_multiarch_ref(records, job().options)
+    registry[multiarch_ref] = {AMD64: "unknown"}
     registry[canonical_image_ref(pkg.build_ref, TARGET)] = {AMD64: "candidate"}
     assert job().run(records) == 1
-    assert registry[alias] == {AMD64: "unknown"}
+    assert registry[multiarch_ref] == {AMD64: "unknown"}
 
 
 def test_conflict_fails_only_affected_variant(registry, caplog):
@@ -115,8 +115,8 @@ def test_conflict_fails_only_affected_variant(registry, caplog):
 def test_scope_and_formats():
     pkg = package()
     tar = replace(pkg, filename=pkg.filename.replace(".conda", ".tar.bz2"))
-    assert list(group_packages([pkg, tar], job().options).values()) == [[pkg]]
-    assert not group_packages(
+    assert list(group_by_multiarch_ref([pkg, tar], job().options).values()) == [[pkg]]
+    assert not group_by_multiarch_ref(
         [
             replace(pkg, name="bioconda-repodata-patches"),
             package("0"),
@@ -282,10 +282,10 @@ def test_container_settings_reject_malformed_settings(extra):
         pkg_test.ContainerSettings.from_extra(extra)
 
 
-def test_noarch_manifest_is_published_once_per_tag(monkeypatch, registry):
+def test_noarch_manifest_is_published_once_per_ref(monkeypatch, registry):
     pkg = package(subdir="noarch")
     ref = canonical_image_ref(pkg.build_ref, TARGET)
-    alias = manifests.multiarch_ref(ref)
+    multiarch_ref = manifests.multiarch_ref(ref)
     monkeypatch.setattr(
         repair, "download_package", lambda pkg, root: root / pkg.filename
     )
@@ -304,10 +304,10 @@ def test_noarch_manifest_is_published_once_per_tag(monkeypatch, registry):
     run = job(mode=RepairMode.MANIFESTS_ONLY)
     assert run.run([pkg]) == 0
     settings.assert_called_once()
-    assert [call.args[0] for call in publish.call_args_list] == [ref, alias]
+    assert [call.args[0] for call in publish.call_args_list] == [ref, multiarch_ref]
     assert (
         registry[ref]
-        == registry[alias]
+        == registry[multiarch_ref]
         == {AMD64: "linux/amd64-digest", ARM64: "linux/arm64-digest"}
     )
 
@@ -347,12 +347,12 @@ def test_old_conflicts_still_identify_either_digest(registry, source):
     old = [package("h1111111_5", 1), package("h2222222_5", 2)]
     newest = package("h3333333_12")
     ref = canonical_image_ref(newest.build_ref, TARGET)
-    alias = manifests.multiarch_ref(ref)
-    registry[alias] = {AMD64: "old"}
+    multiarch_ref = manifests.multiarch_ref(ref)
+    registry[multiarch_ref] = {AMD64: "old"}
     registry[canonical_image_ref(old[source].build_ref, TARGET)] = {AMD64: "old"}
     registry[manifests.platform_ref(ref, AMD64)] = {AMD64: "new"}
     assert job().run([*old, newest]) == 0
-    assert registry[alias] == registry[ref] == {AMD64: "new"}
+    assert registry[multiarch_ref] == registry[ref] == {AMD64: "new"}
 
 
 @pytest.mark.parametrize("timestamps", [(1, 2), (1, 10), (10, 1)])

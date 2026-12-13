@@ -405,7 +405,7 @@ def docker_platform_staging_suffix(target_platform: ContainerPlatform) -> str:
     leaves amd64 unsuffixed), this always appends a suffix -- including
     ``-amd64`` -- so every architecture gets a distinct registry tag that
     ``docker buildx imagetools create`` can assemble into a multi-platform
-    manifest at the unsuffixed canonical tag. Nothing in ``galaxy-tool-util``
+    manifest at the unsuffixed canonical ref. Nothing in ``galaxy-tool-util``
     produces these tags; they are a bioconda-utils convention used only by
     :func:`bioconda_utils.containers.container_manifests.platform_ref`.
     """

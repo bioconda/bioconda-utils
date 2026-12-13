@@ -129,11 +129,14 @@ target amd64 and opt into arm64 via recipe metadata. The infrastructure package
 `bioconda-repodata-patches` and unsupported build strings are excluded.
 
 The newest build number wins independently for each platform and variant.
-Variants that must coexist on the same platform need distinct build-string
-prefixes. For example, `arrow21h1234567_0` and `arrow22h7654321_0` produce
-separate tags. Changing only the hash gives both variants the same shared tag.
+Each exact conda build is published at its own image ref
+(`<name>:<version>--<build>`) and at a multi-arch ref (`<name>:<version>`,
+plus a variant prefix where relevant). Variants that must coexist on the same
+platform need distinct build-string prefixes. For example,
+`arrow21h1234567_0` and `arrow22h7654321_0` produce separate multi-arch tags.
+Changing only the hash gives both variants the same multi-arch tag.
 
-Repair rejects duplicate build numbers for the newest build of each shared
+Repair rejects duplicate build numbers for the newest build of each multi-arch
 tag and platform, and for every revision selected for repair. Older revisions
 outside the window can still identify an existing digest, even if several
 builds share a revision. Repair never rebuilds them. Conflicts, missing required images
