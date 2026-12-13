@@ -133,7 +133,7 @@ def test_scope_and_formats():
 def test_noarch_eligibility(extra, expected):
     pkg = package(subdir="noarch")
     noarch = {pkg.build_ref: pkg_test.ContainerRequirements.from_extra(extra)}
-    assert list(repair.select_builds([pkg], noarch)) == expected
+    assert list(repair.select_builds([pkg], noarch, job().options)) == expected
 
 
 def test_native_rebuild_and_staging_only(monkeypatch, registry):
@@ -252,7 +252,7 @@ def test_select_builds_uses_build_numbers_and_keeps_history():
     latest = package("h2222222_2", timestamp=2)
     middle = package("h3333333_1", timestamp=None)
     arm = package("h4444444_0", timestamp=1, subdir=PackageSubdir.LINUX_AARCH64)
-    histories = repair.select_builds([older, latest, arm, middle], {})
+    histories = repair.select_builds([older, latest, arm, middle], {}, job().options)
     assert histories[AMD64].newest == latest
     assert histories[AMD64].older == (middle, older)
     assert histories[ARM64].newest == arm
@@ -264,7 +264,7 @@ def test_select_builds_uses_build_numbers_and_keeps_history():
 
 def test_select_builds_rejects_mismatched_build_number():
     with pytest.raises(ValueError, match="Build number mismatch"):
-        repair.select_builds([replace(package(), build_number=2)], {})
+        repair.select_builds([replace(package(), build_number=2)], {}, job().options)
 
 
 @pytest.mark.parametrize(
@@ -340,3 +340,28 @@ def test_staging_detects_conflicting_revision_outside_window(registry, caplog):
     registry[canonical_image_ref(recent.build_ref, TARGET)] = {AMD64: "available"}
     assert job(mode=RepairMode.IMAGES_ONLY).run([recent, older]) == 1
     assert "Conflicting builds" in caplog.text
+
+
+@pytest.mark.parametrize("source", [0, 1])
+def test_old_conflicts_still_identify_either_digest(registry, source):
+    old = [package("h1111111_5", 1), package("h2222222_5", 2)]
+    newest = package("h3333333_12")
+    ref = canonical_image_ref(newest.build_ref, TARGET)
+    alias = manifests.multiarch_ref(ref)
+    registry[alias] = {AMD64: "old"}
+    registry[canonical_image_ref(old[source].build_ref, TARGET)] = {AMD64: "old"}
+    registry[manifests.platform_ref(ref, AMD64)] = {AMD64: "new"}
+    assert job().run([*old, newest]) == 0
+    assert registry[alias] == registry[ref] == {AMD64: "new"}
+
+
+@pytest.mark.parametrize("timestamps", [(1, 2), (1, 10), (10, 1)])
+def test_ambiguous_revision_fails_if_newest_or_in_window(timestamps):
+    records = [
+        package("h1111111_5", timestamps[0]),
+        package("h2222222_5", timestamps[1]),
+    ]
+    if 10 in timestamps:
+        records.append(package("h3333333_12"))
+    with pytest.raises(ValueError, match="Conflicting builds"):
+        repair.select_builds(records, {}, job().options)

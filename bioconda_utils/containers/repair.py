@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Self
@@ -60,21 +61,21 @@ class PlatformBuildHistory:
 
     @classmethod
     def from_records(
-        cls, platform: ContainerPlatform, records: Iterable[PackageRecord]
+        cls,
+        platform: ContainerPlatform,
+        records: Iterable[PackageRecord],
+        options: RepairOptions,
     ) -> Self:
-        """Order one platform's builds and reject ambiguous revisions."""
-        revisions: dict[int, PackageRecord] = {}
-        for pkg in records:
-            previous = revisions.get(pkg.build_number)
-            if previous is not None:
+        """Keep all old digest sources, but require a unique build for each target."""
+        ordered = sorted(records, key=lambda pkg: pkg.build_number, reverse=True)
+        history = cls(ordered[0], tuple(ordered[1:]))
+        targets = {pkg.build_number for pkg in history.repair_targets(options)}
+        for left, right in pairwise(ordered):
+            if left.build_number == right.build_number and left.build_number in targets:
                 raise ValueError(
-                    f"Conflicting builds on {platform}: {previous.filename} and {pkg.filename}"
+                    f"Conflicting builds on {platform}: {left.filename} and {right.filename}"
                 )
-            revisions[pkg.build_number] = pkg
-        newest, *older = sorted(
-            revisions.values(), key=lambda p: p.build_number, reverse=True
-        )
-        return cls(newest, tuple(older))
+        return history
 
     def repair_targets(self, options: RepairOptions) -> Iterator[PackageRecord]:
         """Manifest repair also needs the latest image outside the build window."""
@@ -111,6 +112,7 @@ def group_packages(
 def select_builds(
     records: Iterable[PackageRecord],
     noarch: Mapping[PkgBuildRef, ContainerRequirements],
+    options: RepairOptions,
 ) -> dict[ContainerPlatform, PlatformBuildHistory]:
     """Resolve a single alias from package records and validated noarch settings."""
     by_platform: dict[ContainerPlatform, list[PackageRecord]] = defaultdict(list)
@@ -129,7 +131,7 @@ def select_builds(
         for platform in platforms:
             by_platform[platform].append(pkg)
     return {
-        platform: PlatformBuildHistory.from_records(platform, builds)
+        platform: PlatformBuildHistory.from_records(platform, builds, options)
         for platform, builds in by_platform.items()
     }
 
@@ -249,7 +251,7 @@ class Repair:
             for pkg in records
             if pkg.subdir == "noarch"
         }
-        histories = select_builds(records, noarch)
+        histories = select_builds(records, noarch, self.options)
         current: dict[str, dict[ContainerPlatform, str]] = {}
         updates: dict[str, list[MulledImageRecord]] = {}
         if not images_only:

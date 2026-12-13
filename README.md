@@ -129,7 +129,13 @@ target amd64 and opt into arm64 via recipe metadata. The infrastructure package
 `bioconda-repodata-patches` and unsupported build strings are excluded.
 
 The newest build number wins independently for each platform and variant.
-Older builds can supply an existing image outside the window. Repair never
-rebuilds them outside the window. Conflicting builds, missing required images
+Variants that must coexist on the same platform need distinct build-string
+prefixes. For example, `arrow21h1234567_0` and `arrow22h7654321_0` produce
+separate tags. Changing only the hash gives both variants the same shared tag.
+
+Repair rejects duplicate build numbers for the newest build of each shared
+tag and platform, and for every revision selected for repair. Older revisions
+outside the window can still identify an existing digest, even if several
+builds share a revision. Repair never rebuilds them. Conflicts, missing required images
 and shared digests that cannot be identified as older builds cause a nonzero
 exit while independent groups continue. Serialize manifest writers in CI.
