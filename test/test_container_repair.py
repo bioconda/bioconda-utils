@@ -8,13 +8,16 @@ from typer.testing import CliRunner
 
 from bioconda_utils import cli
 from bioconda_utils._types import Channel, PackageRecord, PackageSubdir
-from bioconda_utils.containers import repair
+from bioconda_utils.conda.repodata import RepoData
+from bioconda_utils.containers import pkg_test, repair
 from bioconda_utils.containers.container_manifests import canonical_image_ref
 from bioconda_utils.containers.repair import (
     AMD64,
     ARM64,
     TARGET,
     Repair,
+    RepairMode,
+    RepairOptions,
     group_packages,
     manifests,
 )
@@ -49,7 +52,7 @@ def registry(monkeypatch):
     monkeypatch.setattr(repair, "native_container_platform", lambda: AMD64)
     monkeypatch.setattr(
         manifests,
-        "_current_descriptors",
+        "inspect_manifest",
         lambda ref, creds: state.get(ref),
     )
 
@@ -61,15 +64,17 @@ def registry(monkeypatch):
 
 
 def job(**kwargs):
-    return replace(Repair(5, False, False, False, True, None), **kwargs)
+    return Repair(
+        options=RepairOptions(since_ms=5, use_existing_auth=True, **kwargs), creds=None
+    )
 
 
 def test_repair_keeps_old_platform_and_is_idempotent(registry):
     new = package()
     old = package("h1111111_0", 1)
     arm = package("h2222222_0", 1, PackageSubdir.LINUX_AARCH64)
-    groups = group_packages([new, old, arm], 5)
-    (alias,) = groups
+    records = [new, old, arm]
+    (alias,) = group_packages(records, job().options)
     registry[alias] = {AMD64: "old", ARM64: "arm"}
     registry[canonical_image_ref(old.build_ref, TARGET)] = {AMD64: "old"}
     registry[canonical_image_ref(arm.build_ref, TARGET)] = {ARM64: "arm"}
@@ -77,47 +82,47 @@ def test_repair_keeps_old_platform_and_is_idempotent(registry):
         manifests.platform_ref(canonical_image_ref(new.build_ref, TARGET), AMD64)
     ] = {AMD64: "new"}
     plan = job(dry_run=True)
-    assert plan.run(groups) == 0 and plan.changed == 2
+    assert plan.run(records) == 0 and plan.changed == 2
     assert canonical_image_ref(new.build_ref, TARGET) not in registry
-    assert job(manifests_only=True).run(groups) == 0
+    assert job(mode=RepairMode.MANIFESTS_ONLY).run(records) == 0
     assert registry[alias] == {AMD64: "new", ARM64: "arm"}
     assert registry[canonical_image_ref(new.build_ref, TARGET)] == {AMD64: "new"}
     second = job()
-    assert second.run(groups) == 0 and second.changed == 0
+    assert second.run(records) == 0 and second.changed == 0
 
 
 def test_preserve_unknown_digest(registry):
     pkg = package()
-    groups = group_packages([pkg], 5)
-    (alias,) = groups
+    records = [pkg]
+    (alias,) = group_packages(records, job().options)
     registry[alias] = {AMD64: "unknown"}
     registry[canonical_image_ref(pkg.build_ref, TARGET)] = {AMD64: "candidate"}
-    assert job().run(groups) == 1
+    assert job().run(records) == 1
     assert registry[alias] == {AMD64: "unknown"}
 
 
 def test_conflict_fails_only_affected_variant(registry, caplog):
     valid = package("py311h1234567_1")
     registry[canonical_image_ref(valid.build_ref, TARGET)] = {AMD64: "ok"}
-    groups = group_packages([package(), package("haaaaaaa_1", 9), valid], 5)
-    assert job().run(groups) == 1
+    records = [package(), package("haaaaaaa_1", 9), valid]
+    assert job().run(records) == 1
     assert "Conflicting builds" in caplog.text
     assert registry[
         manifests.multiarch_ref(canonical_image_ref(valid.build_ref, TARGET))
     ] == {AMD64: "ok"}
 
 
-def test_scope_and_formats(tmp_path):
+def test_scope_and_formats():
     pkg = package()
     tar = replace(pkg, filename=pkg.filename.replace(".conda", ".tar.bz2"))
-    assert repair.candidates([pkg, tar], tmp_path) == {AMD64: [pkg]}
+    assert list(group_packages([pkg, tar], job().options).values()) == [[pkg]]
     assert not group_packages(
         [
             replace(pkg, name="bioconda-repodata-patches"),
             package("0"),
             package(timestamp=1),
         ],
-        5,
+        job().options,
     )
 
 
@@ -125,19 +130,22 @@ def test_scope_and_formats(tmp_path):
     "extra,expected",
     [({}, [AMD64]), ({"additional-platforms": ["linux-aarch64"]}, [AMD64, ARM64])],
 )
-def test_noarch_eligibility(monkeypatch, tmp_path, extra, expected):
+def test_noarch_eligibility(extra, expected):
     pkg = package(subdir="noarch")
-    monkeypatch.setattr(repair, "download", lambda pkg, root: root / pkg.filename)
-    monkeypatch.setattr(repair, "recipe_extra", lambda path: extra)
-    assert list(repair.candidates([pkg], tmp_path)) == expected
+    noarch = {pkg.build_ref: pkg_test.ContainerRequirements.from_extra(extra)}
+    assert list(repair.select_builds([pkg], noarch)) == expected
 
 
 def test_native_rebuild_and_staging_only(monkeypatch, registry):
     pkg = package()
-    groups = group_packages([pkg], 5)
-    monkeypatch.setattr(repair, "download", lambda pkg, root: root / pkg.filename)
+    records = [pkg]
     monkeypatch.setattr(
-        repair, "recipe_extra", lambda path: {"container": {"extended-base": True}}
+        repair, "download_package", lambda pkg, root: root / pkg.filename
+    )
+    monkeypatch.setattr(
+        pkg_test,
+        "read_container_requirements",
+        lambda path: pkg_test.ContainerRequirements(extended_base=True),
     )
     build = Mock()
     push = Mock(
@@ -147,11 +155,16 @@ def test_native_rebuild_and_staging_only(monkeypatch, registry):
     )
     monkeypatch.setattr(repair.pkg_test, "build_and_test_mulled_image", build)
     monkeypatch.setattr(repair.upload, "mulled_upload", push)
-    assert job(dry_run=True).run(groups) == 0
-    assert job(manifests_only=True).run(groups) == 1
+    preview = job(dry_run=True)
+    with monkeypatch.context() as dry_run:
+        dry_run.setattr(repair, "MulledImageRecord", Mock(side_effect=AssertionError))
+        assert preview.run(records) == 0
+    assert (preview.built, preview.changed) == (1, 2)
+    assert not registry
+    assert job(mode=RepairMode.MANIFESTS_ONLY).run(records) == 1
     build.assert_not_called()
     push.assert_not_called()
-    assert job(images_only=True).run(groups) == 0
+    assert job(mode=RepairMode.IMAGES_ONLY).run(records) == 0
     assert "debian" in build.call_args.kwargs["base_image"]
     push.assert_called_once()
     assert not registry
@@ -162,7 +175,7 @@ def test_missing_old_image_is_never_rebuilt(monkeypatch, registry):
     registry[canonical_image_ref(arm.build_ref, TARGET)] = {ARM64: "arm"}
     build = Mock()
     monkeypatch.setattr(repair.pkg_test, "build_and_test_mulled_image", build)
-    assert job().run(group_packages([arm, package(timestamp=1)], 5)) == 1
+    assert job().run([arm, package(timestamp=1)]) == 1
     build.assert_not_called()
 
 
@@ -201,7 +214,9 @@ def test_embedded_recipe(tmp_path, filename, body):
         info = tarfile.TarInfo(f"info/recipe/{filename}")
         info.size = len(body)
         archive.addfile(info, io.BytesIO(body.encode()))
-    assert repair.recipe_extra(path) == {"container": {"extended-base": True}}
+    assert pkg_test.read_container_requirements(path) == pkg_test.ContainerRequirements(
+        extended_base=True
+    )
 
 
 def test_checksum_failure_prevents_build(monkeypatch, registry, tmp_path):
@@ -211,15 +226,16 @@ def test_checksum_failure_prevents_build(monkeypatch, registry, tmp_path):
     response.__enter__.return_value.iter_content.return_value = [b"unexpected data"]
     monkeypatch.setattr(repair.requests, "get", Mock(return_value=response))
     with pytest.raises(ValueError, match="SHA256 mismatch"):
-        repair.download(package(), tmp_path)
+        repair.download_package(package(), tmp_path)
     assert not (tmp_path / "linux-64" / package().filename).exists()
 
 
 def test_cli_dry_run(monkeypatch, registry):
     pkg = package()
     registry[canonical_image_ref(pkg.build_ref, TARGET)] = {AMD64: "digest"}
-    discover = Mock(return_value=group_packages([pkg], 5))
-    monkeypatch.setattr(repair, "discover", discover)
+    discover = Mock(return_value=[replace(pkg, timestamp=2_000_000_000_000)])
+    monkeypatch.setattr(RepoData, "get_packages", discover)
+    monkeypatch.setattr(RepoData, "config", None)
     monkeypatch.setattr(cli, "_configure_caches", Mock())
     monkeypatch.setattr(cli, "_setup_runtime", Mock())
     result = CliRunner().invoke(
@@ -227,5 +243,100 @@ def test_cli_dry_run(monkeypatch, registry):
         ["repair-containers", "--dry-run", "--package", "example", "--since", "24h"],
     )
     assert result.exit_code == 0, result.output
-    assert discover.call_args.args[0] == ["example"]
+    assert discover.call_args.args[0].names == ("example",)
     assert len(registry) == 1
+
+
+def test_select_builds_uses_build_numbers_and_keeps_history():
+    older = package("h1111111_0", timestamp=20)
+    latest = package("h2222222_2", timestamp=2)
+    middle = package("h3333333_1", timestamp=None)
+    arm = package("h4444444_0", timestamp=1, subdir=PackageSubdir.LINUX_AARCH64)
+    histories = repair.select_builds([older, latest, arm, middle], {})
+    assert histories[AMD64].newest == latest
+    assert histories[AMD64].older == (middle, older)
+    assert histories[ARM64].newest == arm
+    assert list(histories[AMD64].repair_targets(job().options)) == [latest, older]
+    images = job(mode=RepairMode.IMAGES_ONLY)
+    assert list(histories[AMD64].repair_targets(images.options)) == [older]
+    assert not list(histories[ARM64].repair_targets(images.options))
+
+
+def test_select_builds_rejects_mismatched_build_number():
+    with pytest.raises(ValueError, match="Build number mismatch"):
+        repair.select_builds([replace(package(), build_number=2)], {})
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [],
+        {"container": "busybox"},
+        {"container": {"extended-base": "false"}},
+        {"additional-platforms": "linux-aarch64"},
+        {"additional_platforms": [42]},
+    ],
+)
+def test_container_requirements_reject_malformed_settings(extra):
+    with pytest.raises(TypeError):
+        pkg_test.ContainerRequirements.from_extra(extra)
+
+
+def test_noarch_manifest_is_published_once_per_tag(monkeypatch, registry):
+    pkg = package(subdir="noarch")
+    ref = canonical_image_ref(pkg.build_ref, TARGET)
+    alias = manifests.multiarch_ref(ref)
+    monkeypatch.setattr(
+        repair, "download_package", lambda pkg, root: root / pkg.filename
+    )
+    settings = Mock(
+        return_value=pkg_test.ContainerRequirements.from_extra(
+            {"additional_platforms": ["linux-aarch64"]}
+        )
+    )
+    monkeypatch.setattr(pkg_test, "read_container_requirements", settings)
+    for platform in (AMD64, ARM64):
+        registry[manifests.platform_ref(ref, platform)] = {
+            platform: f"{platform}-digest"
+        }
+    publish = Mock(wraps=manifests._publish_manifest)
+    monkeypatch.setattr(manifests, "_publish_manifest", publish)
+    run = job(mode=RepairMode.MANIFESTS_ONLY)
+    assert run.run([pkg]) == 0
+    settings.assert_called_once()
+    assert [call.args[0] for call in publish.call_args_list] == [ref, alias]
+    assert (
+        registry[ref]
+        == registry[alias]
+        == {AMD64: "linux/amd64-digest", ARM64: "linux/arm64-digest"}
+    )
+
+
+def test_second_platform_conflict_prevents_partial_publication(registry):
+    amd = package()
+    arm = package("h1111111_1", subdir=PackageSubdir.LINUX_AARCH64)
+    for pkg, platform in ((amd, AMD64), (arm, ARM64)):
+        ref = canonical_image_ref(pkg.build_ref, TARGET)
+        registry[manifests.platform_ref(ref, platform)] = {platform: "new"}
+    registry[manifests.multiarch_ref(ref)] = {ARM64: "unidentified"}
+    before = registry.copy()
+    assert job().run([amd, arm]) == 1
+    assert registry == before
+
+
+def test_staging_skips_unrelated_noarch_history(monkeypatch, registry):
+    recent = package()
+    older = package("h1111111_0", timestamp=1, subdir="noarch")
+    registry[canonical_image_ref(recent.build_ref, TARGET)] = {AMD64: "available"}
+    download = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(repair, "download_package", download)
+    assert job(mode=RepairMode.IMAGES_ONLY).run([recent, older]) == 0
+    download.assert_not_called()
+
+
+def test_staging_detects_conflicting_revision_outside_window(registry, caplog):
+    recent = package()
+    older = package("h1111111_1", timestamp=1)
+    registry[canonical_image_ref(recent.build_ref, TARGET)] = {AMD64: "available"}
+    assert job(mode=RepairMode.IMAGES_ONLY).run([recent, older]) == 1
+    assert "Conflicting builds" in caplog.text

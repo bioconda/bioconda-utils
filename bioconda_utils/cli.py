@@ -1947,7 +1947,9 @@ def repair_containers(
     """
     import time
 
-    from .containers import container_manifests, repair
+    from .conda.repodata import PackageQuery, RepoData
+    from .containers import container_manifests
+    from .containers.repair import Repair, RepairMode, RepairOptions
 
     if images_only and manifests_only:
         raise typer.BadParameter(
@@ -1974,10 +1976,20 @@ def repair_containers(
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    job = repair.Repair(
-        cutoff, dry_run, images_only, manifests_only, use_existing_auth, creds
+    mode = RepairMode.ALL
+    if images_only:
+        mode = RepairMode.IMAGES_ONLY
+    elif manifests_only:
+        mode = RepairMode.MANIFESTS_ONLY
+    options = RepairOptions(
+        since_ms=cutoff, mode=mode, dry_run=dry_run, use_existing_auth=use_existing_auth
     )
-    if job.run(repair.discover(package or [], cutoff)):
+    RepoData.register_config(Config(channels=[Channel("bioconda")]))
+    query = PackageQuery(
+        names=tuple(package) if package else None,
+        subdirs=(PackageSubdir.LINUX_64, PackageSubdir.LINUX_AARCH64, "noarch"),
+    )
+    if Repair(options=options, creds=creds).run(RepoData().get_packages(query)):
         raise typer.Exit(1)
 
 

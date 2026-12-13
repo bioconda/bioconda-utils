@@ -5,30 +5,29 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import defaultdict
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 import requests
-import yaml
 
 from .._types import (
-    Channel,
-    Config,
     ContainerPlatform,
     PackageRecord,
     PackageSubdir,
+    PkgBuildRef,
     QuayUploadTarget,
+    Subdir,
     native_container_platform,
     package_subdir_to_container_platform,
 )
 from ..build_string import UnsupportedBuildString, parse_standard_build_string
-from ..conda.repodata import PackageQuery, RepoData
 from . import container_manifests as manifests
 from . import pkg_test, upload
 from .container_manifests import MulledImageRecord, canonical_image_ref
+from .pkg_test import ContainerRequirements
 
 logger = logging.getLogger(__name__)
 TARGET = QuayUploadTarget("biocontainers")
@@ -36,38 +35,96 @@ AMD64 = ContainerPlatform.LINUX_AMD64
 ARM64 = ContainerPlatform.LINUX_ARM64
 
 
-def discover(packages: list[str], since: int) -> dict[str, list[PackageRecord]]:
-    repo = RepoData()
-    RepoData.register_config(Config(channels=[Channel("bioconda")]))
-    query = PackageQuery(
-        names=tuple(packages) if packages else None,
-        subdirs=(PackageSubdir.LINUX_64, PackageSubdir.LINUX_AARCH64, "noarch"),
-    )
-    return group_packages(repo.get_packages(query), since)
+class RepairMode(StrEnum):
+    ALL = "all"
+    IMAGES_ONLY = "images-only"
+    MANIFESTS_ONLY = "manifests-only"
+
+
+@dataclass(frozen=True, kw_only=True)
+class RepairOptions:
+    since_ms: int
+    mode: RepairMode = RepairMode.ALL
+    dry_run: bool = False
+    use_existing_auth: bool = False
+
+    def in_window(self, pkg: PackageRecord) -> bool:
+        return pkg.timestamp is not None and pkg.timestamp >= self.since_ms
+
+
+@dataclass(frozen=True)
+class PlatformBuildHistory:
+    newest: PackageRecord
+    older: tuple[PackageRecord, ...]
+
+    def repair_targets(self, options: RepairOptions) -> Iterator[PackageRecord]:
+        """Manifest repair also needs the latest image outside the build window."""
+        if options.mode != RepairMode.IMAGES_ONLY or options.in_window(self.newest):
+            yield self.newest
+        yield from filter(options.in_window, self.older)
 
 
 def group_packages(
-    records: Iterable[PackageRecord], since: int
+    records: Iterable[PackageRecord], options: RepairOptions
 ) -> dict[str, list[PackageRecord]]:
-    """Select affected aliases, retaining older builds for digest identification."""
-    groups: dict[str, list[PackageRecord]] = defaultdict(list)
-    affected = set()
+    """Retain the complete history of each affected alias, preferring .conda archives."""
+    groups: dict[str, dict[tuple[Subdir, PkgBuildRef], PackageRecord]] = defaultdict(
+        dict
+    )
+    affected: set[str] = set()
     for pkg in records:
         if pkg.name == "bioconda-repodata-patches":
             continue
         try:
             alias = manifests.multiarch_ref(canonical_image_ref(pkg.build_ref, TARGET))
         except UnsupportedBuildString as exc:
-            if (pkg.timestamp or 0) >= since:
+            if options.in_window(pkg):
                 logger.warning("Skipping %s: %s", pkg.filename, exc)
             continue
-        groups[alias].append(pkg)
-        if (pkg.timestamp or 0) >= since:
+        key = (pkg.subdir, pkg.build_ref)
+        if key not in groups[alias] or pkg.filename.endswith(".conda"):
+            groups[alias][key] = pkg
+        if options.in_window(pkg):
             affected.add(alias)
-    return {alias: groups[alias] for alias in sorted(affected)}
+    return {alias: list(groups[alias].values()) for alias in sorted(affected)}
 
 
-def download(pkg: PackageRecord, root: Path) -> Path:
+def select_builds(
+    records: Iterable[PackageRecord],
+    noarch: Mapping[PkgBuildRef, ContainerRequirements],
+) -> dict[ContainerPlatform, PlatformBuildHistory]:
+    """Resolve a single alias from package records and validated noarch settings."""
+    revisions: dict[ContainerPlatform, dict[int, PackageRecord]] = defaultdict(dict)
+    for pkg in records:
+        if parse_standard_build_string(pkg.build)[1] != pkg.build_number:
+            raise ValueError(f"Build number mismatch for {pkg.filename}")
+        if pkg.subdir == "noarch":
+            platforms = [AMD64]
+            if (
+                PackageSubdir.LINUX_AARCH64
+                in noarch[pkg.build_ref].additional_platforms
+            ):
+                platforms.append(ARM64)
+        else:
+            platforms = [package_subdir_to_container_platform(pkg.subdir)]
+        for platform in platforms:
+            previous = revisions[platform].get(pkg.build_number)
+            if previous:
+                raise ValueError(
+                    f"Conflicting builds on {platform}: {previous.filename} and {pkg.filename}"
+                )
+            revisions[platform][pkg.build_number] = pkg
+    histories = {}
+    for platform, builds in revisions.items():
+        newest, *older = sorted(
+            builds.values(), key=lambda p: p.build_number, reverse=True
+        )
+        histories[platform] = PlatformBuildHistory(newest, tuple(older))
+    return histories
+
+
+def download_package(pkg: PackageRecord, root: Path) -> Path:
+    """Download and verify a Bioconda artifact once per temporary group directory."""
     path = root / pkg.subdir / pkg.filename
     if (
         not pkg.sha256
@@ -97,107 +154,25 @@ def download(pkg: PackageRecord, root: Path) -> Path:
     return path
 
 
-def recipe_extra(path: Path) -> dict[str, Any]:
-    from conda_package_streaming.package_streaming import stream_conda_info
-
-    for archive, member in stream_conda_info(path):
-        if (
-            member.name
-            not in ("info/recipe/meta.yaml", "info/recipe/rendered_recipe.yaml")
-            or not member.isfile()
-        ):
-            continue
-        stream = archive.extractfile(member)
-        if stream is None:
-            continue
-        with stream:
-            recipe = yaml.safe_load(stream)
-        if member.name.endswith("rendered_recipe.yaml"):
-            recipe = recipe["recipe"]
-        if not isinstance(recipe, dict) or not recipe.get("package"):
-            raise ValueError(f"Invalid recipe in {path.name}")
-        return recipe.get("extra") or {}
-    raise ValueError(f"No rendered recipe in {path.name}")
-
-
-def candidates(
-    records: list[PackageRecord], root: Path
-) -> dict[ContainerPlatform, list[PackageRecord]]:
-    """Reject ambiguous revisions before performing any registry writes."""
-    unique: dict[tuple[str, str], PackageRecord] = {}
-    for pkg in records:
-        if parse_standard_build_string(pkg.build)[1] != pkg.build_number:
-            raise ValueError(f"Build number mismatch for {pkg.filename}")
-        key = (pkg.subdir, pkg.build)
-        if key not in unique or pkg.filename.endswith(".conda"):
-            unique[key] = pkg
-    revisions: dict[ContainerPlatform, dict[int, PackageRecord]] = defaultdict(dict)
-    for pkg in unique.values():
-        if pkg.subdir == "noarch":
-            extra = recipe_extra(download(pkg, root))
-            platforms = [AMD64]
-            if "linux-aarch64" in (
-                extra.get("additional-platforms")
-                or extra.get("additional_platforms")
-                or []
-            ):
-                platforms.append(ARM64)
-        else:
-            platforms = [package_subdir_to_container_platform(pkg.subdir)]
-        for platform in platforms:
-            previous = revisions[platform].get(pkg.build_number)
-            if previous:
-                raise ValueError(
-                    f"Conflicting builds on {platform}: {previous.filename} and {pkg.filename}"
-                )
-            revisions[platform][pkg.build_number] = pkg
-    return {
-        platform: sorted(builds.values(), key=lambda p: p.build_number, reverse=True)
-        for platform, builds in revisions.items()
-    }
-
-
-@dataclass
+@dataclass(kw_only=True)
 class Repair:
-    since: int
-    dry_run: bool
-    images_only: bool
-    manifests_only: bool
-    use_existing_auth: bool
-    creds: str | None
-    built: int = 0
-    changed: int = 0
+    options: RepairOptions
+    creds: str | None = field(repr=False)
+    built: int = field(default=0, init=False)
+    changed: int = field(default=0, init=False)
 
     def inspect(self, ref: str) -> dict[ContainerPlatform, str]:
-        return manifests._current_descriptors(ref, self.creds) or {}
+        return manifests.inspect_manifest(ref, self.creds) or {}
 
-    def publish(
-        self,
-        ref: str,
-        records: list[MulledImageRecord],
-        current: dict[ContainerPlatform, str],
-    ) -> None:
-        if (
-            self.images_only
-            or not records
-            or all(current.get(r.platform) == r.digest for r in records)
-        ):
-            return
-        if self.dry_run:
-            logger.info("Would update %s", ref)
-        elif not manifests.reconcile_manifest(
-            ref, records, creds=self.creds, expected_current=current
-        ):
-            return
-        self.changed += 1
-
-    def image(
+    def ensure_image(
         self,
         pkg: PackageRecord,
         platform: ContainerPlatform,
         root: Path,
         current: dict[ContainerPlatform, str],
-    ) -> MulledImageRecord:
+        requirements: ContainerRequirements | None,
+    ) -> MulledImageRecord | None:
+        """Reuse an image or stage a new one. Only a dry-run build has no record."""
         ref = canonical_image_ref(pkg.build_ref, TARGET)
         if platform in current:
             return MulledImageRecord(ref, platform, ref, current[platform])
@@ -208,35 +183,34 @@ class Repair:
                 raise ValueError(f"Wrong platform at {staging}")
             return MulledImageRecord(ref, platform, staging, found[platform])
         if (
-            self.manifests_only
-            or (pkg.timestamp or 0) < self.since
+            self.options.mode == RepairMode.MANIFESTS_ONLY
+            or not self.options.in_window(pkg)
             or platform != native_container_platform()
         ):
             raise RuntimeError(f"Missing {staging}, cannot build in this run")
-        path = download(pkg, root)
-        extra = recipe_extra(path)
-        base = pkg_test.container_base_image(
-            bool((extra.get("container") or {}).get("extended-base"))
-        )
-        if self.dry_run:
+        path = download_package(pkg, root)
+        if requirements is None:
+            requirements = pkg_test.read_container_requirements(path)
+        if self.options.dry_run:
             logger.info("Would build, test and upload %s", staging)
             self.built += 1
-            # Carry planned builds through manifest checks without publishing.
-            return MulledImageRecord(ref, platform, staging, "pending")
+            return None
         pkg_test.build_and_test_mulled_image(
-            path, base_image=base, target_platform=platform
+            path,
+            base_image=pkg_test.container_base_image(requirements.extended_base),
+            target_platform=platform,
         )
         record = upload.mulled_upload(
             pkg.build_ref,
             TARGET,
             platform,
-            use_existing_auth=self.use_existing_auth,
+            use_existing_auth=self.options.use_existing_auth,
         )
         self.built += 1
         return record
 
     def matches_older_build(
-        self, digest: str, platform: ContainerPlatform, older: list[PackageRecord]
+        self, digest: str, platform: ContainerPlatform, older: tuple[PackageRecord, ...]
     ) -> bool:
         for pkg in older:
             canonical = canonical_image_ref(pkg.build_ref, TARGET)
@@ -245,48 +219,92 @@ class Repair:
                     return True
         return False
 
-    def group(self, alias: str, records: list[PackageRecord], root: Path) -> None:
-        histories = candidates(records, root)
-        shared = {} if self.images_only else self.inspect(alias)
-        latest = []
-        for platform, history in histories.items():
-            if self.images_only and platform != native_container_platform():
-                continue
-            for pkg in history:
-                if pkg != history[0] and (pkg.timestamp or 0) < self.since:
-                    continue
-                if self.images_only and (pkg.timestamp or 0) < self.since:
-                    continue
-                current = self.inspect(canonical_image_ref(pkg.build_ref, TARGET))
-                image = self.image(pkg, platform, root, current)
-                self.publish(image.canonical_ref, [image], current)
-                if pkg != history[0]:
-                    continue
-                existing = shared.get(platform)
-                # Only replace a digest proven to belong to an older revision.
-                if (
-                    existing
-                    and existing != image.digest
-                    and not self.matches_older_build(existing, platform, history[1:])
-                ):
-                    raise RuntimeError(
-                        f"Preserving unidentified digest {existing} on {platform} at {alias}"
-                    )
-                latest.append(image)
-        self.publish(alias, latest, shared)
+    def repair_group(
+        self, alias: str, records: list[PackageRecord], root: Path
+    ) -> None:
+        images_only = self.options.mode == RepairMode.IMAGES_ONLY
+        if images_only:
+            # Staging needs no historical images. Retain every peer of a recent
+            # revision so a conflicting build just outside the window still fails.
+            revisions = {
+                pkg.build_number for pkg in records if self.options.in_window(pkg)
+            }
+            records = [pkg for pkg in records if pkg.build_number in revisions]
 
-    def run(self, groups: dict[str, list[PackageRecord]]) -> int:
+        noarch = {
+            pkg.build_ref: pkg_test.read_container_requirements(
+                download_package(pkg, root)
+            )
+            for pkg in records
+            if pkg.subdir == "noarch"
+        }
+        histories = select_builds(records, noarch)
+        current: dict[str, dict[ContainerPlatform, str]] = {}
+        updates: dict[str, list[MulledImageRecord]] = {}
+        if not images_only:
+            current[alias] = self.inspect(alias)
+
+        for platform, history in histories.items():
+            if images_only and platform != native_container_platform():
+                continue
+            for pkg in history.repair_targets(self.options):
+                ref = canonical_image_ref(pkg.build_ref, TARGET)
+                if ref not in current:
+                    current[ref] = self.inspect(ref)
+                requirements = noarch[pkg.build_ref] if pkg.subdir == "noarch" else None
+                image = self.ensure_image(
+                    pkg, platform, root, current[ref], requirements
+                )
+                if images_only:
+                    continue
+                tags = (ref, alias) if pkg == history.newest else (ref,)
+                for tag in tags:
+                    existing = current[tag].get(platform)
+                    if image is not None and existing == image.digest:
+                        continue
+                    if existing and not self.matches_older_build(
+                        existing, platform, history.older
+                    ):
+                        raise RuntimeError(
+                            f"Preserving unidentified digest {existing} on {platform} at {tag}"
+                        )
+                    # A dry run counts the tag even if its image is still missing.
+                    pending = updates.setdefault(tag, [])
+                    if image is not None:
+                        pending.append(image)
+
+        # Both platforms may share an exact tag. Publish each tag once after
+        # checking all conflicts, with the shared alias last.
+        for tag in sorted(updates, key=lambda tag: tag == alias):
+            self.publish_manifest(tag, updates[tag], current[tag])
+
+    def publish_manifest(
+        self,
+        tag: str,
+        images: list[MulledImageRecord],
+        current: dict[ContainerPlatform, str],
+    ) -> None:
+        if self.options.dry_run:
+            logger.info("Would update %s", tag)
+        elif not manifests.reconcile_manifest(
+            tag, images, creds=self.creds, expected_current=current
+        ):
+            return
+        self.changed += 1
+
+    def run(self, records: Iterable[PackageRecord]) -> int:
+        groups = group_packages(records, self.options)
         failed = 0
-        for alias, records in groups.items():
+        for alias, packages in groups.items():
             try:
                 with TemporaryDirectory() as tmp:
-                    self.group(alias, records, Path(tmp))
+                    self.repair_group(alias, packages, Path(tmp))
             except Exception as exc:  # noqa: BLE001 - isolate independent registry groups
                 logger.error("Repair failed for %s: %s", alias, exc)
                 failed += 1
         logger.info(
             "%s%d groups, %d images, %d manifest updates, %d failures",
-            "Dry run: " if self.dry_run else "",
+            "Dry run: " if self.options.dry_run else "",
             len(groups),
             self.built,
             self.changed,

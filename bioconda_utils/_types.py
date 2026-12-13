@@ -165,6 +165,13 @@ BuildFailureOutputFormat = Literal["table", "markdown"]
 type Subdir = PackageSubdir | Literal["noarch"]
 
 
+def normalize_additional_platforms(raw: object) -> list[PackageSubdir]:
+    """Keep recognized package subdirectories in recipe order."""
+    if not isinstance(raw, list):
+        return []
+    return [PackageSubdir(p) for p in raw if p in ALL_PACKAGE_SUBDIRS]
+
+
 class Channel(str):
     """Normalized, nonempty conda channel name or URL.
 

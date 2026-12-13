@@ -8,7 +8,8 @@ import os
 import shlex
 import subprocess as sp
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import rattler_build as rb
@@ -18,7 +19,9 @@ from .._types import (
     MULLED_LOCAL_NAMESPACE,
     Channel,
     ContainerPlatform,
+    PackageSubdir,
     PkgBuildRef,
+    normalize_additional_platforms,
 )
 from ..support.subproc import run
 
@@ -38,6 +41,61 @@ def container_base_image(extended: bool) -> str:
     if extended:
         return "quay.io/bioconda/base-glibc-debian-bash:3.1"
     return "quay.io/bioconda/base-glibc-busybox-bash:3.1"
+
+
+@dataclass(frozen=True)
+class ContainerRequirements:
+    """Container settings from a rendered package recipe."""
+
+    extended_base: bool = False
+    additional_platforms: frozenset[PackageSubdir] = frozenset()
+
+    @classmethod
+    def from_extra(cls, extra: object) -> "ContainerRequirements":
+        if extra is None:
+            return cls()
+        if not isinstance(extra, Mapping):
+            raise TypeError("Expected a mapping for recipe extra")
+        container = extra.get("container", {})
+        if not isinstance(container, Mapping):
+            raise TypeError("Expected a mapping for extra.container")
+        extended = container.get("extended-base", False)
+        if not isinstance(extended, bool):
+            raise TypeError("Expected a boolean for extra.container.extended-base")
+        platforms = extra.get(
+            "additional-platforms", extra.get("additional_platforms", [])
+        )
+        if not isinstance(platforms, list) or not all(
+            isinstance(p, str) for p in platforms
+        ):
+            raise TypeError("Expected a list of strings for extra.additional-platforms")
+        return cls(extended, frozenset(normalize_additional_platforms(platforms)))
+
+
+def read_container_requirements(package_path: Path) -> ContainerRequirements:
+    """Read only the embedded conda-build or rattler-build recipe from a package."""
+    from conda_package_streaming.package_streaming import stream_conda_info
+
+    for archive, member in stream_conda_info(package_path):
+        if (
+            member.name
+            not in ("info/recipe/meta.yaml", "info/recipe/rendered_recipe.yaml")
+            or not member.isfile()
+        ):
+            continue
+        stream = archive.extractfile(member)
+        if stream is None:
+            continue
+        with stream:
+            recipe: object = yaml.safe_load(stream)
+        if member.name.endswith("rendered_recipe.yaml") and isinstance(recipe, Mapping):
+            recipe = recipe.get("recipe")
+        if not isinstance(recipe, Mapping) or not isinstance(
+            recipe.get("package"), Mapping
+        ):
+            raise TypeError(f"Invalid recipe in {package_path.name}")
+        return ContainerRequirements.from_extra(recipe.get("extra"))
+    raise ValueError(f"No rendered recipe in {package_path.name}")
 
 
 def get_test_command(path: Path) -> str:

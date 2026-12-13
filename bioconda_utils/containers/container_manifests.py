@@ -266,9 +266,10 @@ def _descriptor_platform(descriptor: dict[str, Any]) -> ContainerPlatform:
     )
 
 
-def _current_descriptors(
+def inspect_manifest(
     canonical_ref: str, creds: str | None
 ) -> dict[ContainerPlatform, str] | None:
+    """Return platform digests for a registry tag, or None if the tag is absent."""
     manifest = _inspect_raw(canonical_ref, creds)
     if manifest is None:
         return None
@@ -357,7 +358,7 @@ def _publish_manifest(
     """Publish the canonical mulled image ref as an OCI index.
 
     Even single-platform publishes use an index so canonical mulled refs have a
-    consistent media type. :func:`_current_descriptors` still accepts single
+    consistent media type. :func:`inspect_manifest` still accepts single
     image manifests when inspecting existing refs, because registry state may
     predate this convention or be created manually.
     """
@@ -403,7 +404,7 @@ def reconcile_manifest(
     """
     requested = tuple(dict.fromkeys(platforms))
     record_map = {r.platform: r for r in records}
-    current = _current_descriptors(canonical_ref, creds)
+    current = inspect_manifest(canonical_ref, creds)
 
     if expected_current is not None and (current or {}) != expected_current:
         raise RuntimeError(f"Manifest changed during repair: {canonical_ref}")
@@ -438,7 +439,7 @@ def reconcile_manifest(
 
     _publish_manifest(canonical_ref, descriptors, creds=creds)
 
-    current = _current_descriptors(canonical_ref, creds)
+    current = inspect_manifest(canonical_ref, creds)
     if current != desired:
         raise RuntimeError(
             f"Manifest verification failed for {canonical_ref}: "
