@@ -14,6 +14,9 @@ unambiguous place to split variant from build number, so it is rejected.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+
+from ._types import PkgBuildRef
 
 
 class UnsupportedBuildString(ValueError):
@@ -53,3 +56,23 @@ def is_standard_build_string(build_string: str) -> bool:
     except UnsupportedBuildString:
         return False
     return True
+
+
+def validate_manifest_outputs(outputs: Iterable[tuple[str, PkgBuildRef]]) -> None:
+    """Check all rendered outputs before filtering out existing packages.
+
+    The platform is the container build target, including for noarch packages.
+    Different hashes alone cannot distinguish variants in a shared tag.
+    """
+    seen: dict[tuple[str, str, str, str, int], str] = {}
+    for platform, pkg in outputs:
+        prefix, number = parse_standard_build_string(pkg.build_string)
+        key = (platform, pkg.name, pkg.version, prefix, number)
+        previous = seen.setdefault(key, pkg.build_string)
+        if previous != pkg.build_string:
+            tag = f"{pkg.name}:{pkg.version}" + (f"--{prefix}" if prefix else "")
+            raise UnsupportedBuildString(
+                f"Ambiguous container variants for {tag} on {platform} at build {number}: "
+                f"{previous} and {pkg.build_string} share the same tag. "
+                "Give coexisting variants distinct build-string prefixes."
+            )

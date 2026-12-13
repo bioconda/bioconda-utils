@@ -20,9 +20,11 @@ from .._types import (
     Channel,
     ContainerPlatform,
     PackageSubdir,
+    PkgBuildRef,
     Subdir,
     container_platform_to_package_subdir,
 )
+from ..build_string import validate_manifest_outputs
 from .conda_build_bridge import load_all_meta, load_conda_build_config
 from .repodata import PackageQuery, RepoData
 
@@ -285,6 +287,8 @@ def get_package_paths(
     force: bool = False,
     finalize: bool = True,
     target_platform: ContainerPlatform | None = None,
+    *,
+    validate_manifests: bool = False,
 ) -> list[Path]:
     if not force and check_recipe_skippable(
         recipe, check_channels, target_platform=target_platform
@@ -293,13 +297,19 @@ def get_package_paths(
         return []
     if not finalize:
         logger.debug("Using non-finalized render for %s (fast resolve)", recipe)
-    _, metas = _load_platform_metas(
+    subdir, metas = _load_platform_metas(
         recipe, finalize=finalize, target_platform=target_platform
     )
 
     # The recipe likely defined skip: True
     if not metas:
         return []
+
+    if validate_manifests:
+        validate_manifest_outputs(
+            (subdir, PkgBuildRef(meta.name(), meta.version(), meta.build_id()))
+            for meta in metas
+        )
 
     new_metas, existing_metas, divergent_builds, pkg_build_channels = (
         _filter_existing_packages(metas, check_channels)

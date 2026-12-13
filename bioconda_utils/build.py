@@ -25,10 +25,7 @@ from conda_build import api
 from conda_build.exceptions import DependencyNeedsBuildingError
 
 from bioconda_utils.build_failure import BuildFailureRecord
-from bioconda_utils.build_string import (
-    UnsupportedBuildString,
-    parse_standard_build_string,
-)
+from bioconda_utils.build_string import UnsupportedBuildString
 from bioconda_utils.rattler.rattler_build_bridge import (
     get_rattler_build_global_variants_paths,
     get_rattler_cache_dir_path,
@@ -152,34 +149,6 @@ def export_container(image: MulledImage, directory: Path) -> None:
             if process.wait():
                 raise sp.CalledProcessError(process.returncode, process.args)
         pending.replace(archive)
-
-
-def _validate_manifest_build_strings(
-    recipe: RecipePath, pkg_paths: Sequence[Path]
-) -> bool:
-    """Reject package builds whose tags cannot be grouped into manifests.
-
-    The shared multi-arch tag is derived from the build string, so a custom
-    string can silently collapse unrelated variants or lose the possibility of
-    a shared tag entirely.  Validate before building/uploading images so a bad
-    recipe fails with a clear error instead of publishing an orphan tag.
-    """
-    valid = True
-    for pkg_path in pkg_paths:
-        pkg_ref = pkg_test.get_image_name(pkg_path)
-        try:
-            parse_standard_build_string(pkg_ref.build_string)
-        except UnsupportedBuildString as exc:
-            logger.error(
-                "BUILD ERROR: %s cannot be published as a mulled image: %s. "
-                "Use the standard build-string form "
-                "'<variant_prefix>h<7 hex>_<build_number>' and remove custom "
-                "build/string overrides.",
-                recipe,
-                exc,
-            )
-            valid = False
-    return valid
 
 
 def conda_build_purge() -> None:
@@ -870,14 +839,19 @@ def build_recipes(
                 rattler_output_dir=rattler_output_dir,
                 global_variants=global_variants,
                 target_platform=target_platform,
+                validate_manifests=mulled_upload_target is not None
+                or container_export is not None,
             )
         except (
+            UnsupportedBuildString,
             DivergentBuildsError,
             RecipeRenderError,
             UnsatisfiableError,
             DependencyNeedsBuildingError,
         ) as exc:
-            if isinstance(exc, DivergentBuildsError):
+            if isinstance(exc, UnsupportedBuildString):
+                message = "BUILD ERROR: cannot publish container outputs for %s: %s"
+            elif isinstance(exc, DivergentBuildsError):
                 message = (
                     "BUILD ERROR: packages with divergent build strings in repository "
                     "for recipe %s. A build number bump is likely needed: %s"
@@ -889,13 +863,6 @@ def build_recipes(
                     "BUILD ERROR: could not determine dependencies for recipe %s: %s"
                 )
             logger.error(message, recipe, exc)
-            failed.append(recipe)
-            for pkg in nx.algorithms.descendants(subdag, name):
-                skip_dependent[pkg].append(recipe)
-            continue
-        if mulled_upload_target and not _validate_manifest_build_strings(
-            recipe, pkg_paths
-        ):
             failed.append(recipe)
             for pkg in nx.algorithms.descendants(subdag, name):
                 skip_dependent[pkg].append(recipe)
