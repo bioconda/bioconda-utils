@@ -29,7 +29,7 @@ from ..build_string import UnsupportedBuildString, parse_standard_build_string
 from . import container_manifests as manifests
 from . import pkg_test, upload
 from .container_manifests import MulledImageRecord, canonical_image_ref
-from .pkg_test import ContainerRequirements
+from .pkg_test import ContainerSettings
 
 logger = logging.getLogger(__name__)
 TARGET = QuayUploadTarget("biocontainers")
@@ -111,7 +111,7 @@ def group_packages(
 
 def select_builds(
     records: Iterable[PackageRecord],
-    noarch: Mapping[PkgBuildRef, ContainerRequirements],
+    noarch: Mapping[PkgBuildRef, ContainerSettings],
     options: RepairOptions,
 ) -> dict[ContainerPlatform, PlatformBuildHistory]:
     """Resolve a single alias from package records and validated noarch settings."""
@@ -183,7 +183,7 @@ class Repair:
         platform: ContainerPlatform,
         root: Path,
         current: dict[ContainerPlatform, str],
-        requirements: ContainerRequirements | None,
+        settings: ContainerSettings | None,
     ) -> MulledImageRecord | None:
         """Reuse an image or stage a new one. Only a dry-run build has no record."""
         ref = canonical_image_ref(pkg.build_ref, TARGET)
@@ -202,15 +202,15 @@ class Repair:
         ):
             raise RuntimeError(f"Missing {staging}, cannot build in this run")
         path = download_package(pkg, root)
-        if requirements is None:
-            requirements = ContainerRequirements.from_package(path)
+        if settings is None:
+            settings = ContainerSettings.from_package(path)
         if self.options.dry_run:
             logger.info("Would build, test and upload %s", staging)
             self.built += 1
             return None
         pkg_test.build_and_test_mulled_image(
             path,
-            base_image=requirements.base_image,
+            base_image=settings.base_image,
             target_platform=platform,
         )
         record = upload.mulled_upload(
@@ -245,9 +245,7 @@ class Repair:
             records = [pkg for pkg in records if pkg.build_number in revisions]
 
         noarch = {
-            pkg.build_ref: ContainerRequirements.from_package(
-                download_package(pkg, root)
-            )
+            pkg.build_ref: ContainerSettings.from_package(download_package(pkg, root))
             for pkg in records
             if pkg.subdir == "noarch"
         }
@@ -264,10 +262,8 @@ class Repair:
                 ref = canonical_image_ref(pkg.build_ref, TARGET)
                 if ref not in current:
                     current[ref] = self.inspect(ref)
-                requirements = noarch[pkg.build_ref] if pkg.subdir == "noarch" else None
-                image = self.ensure_image(
-                    pkg, platform, root, current[ref], requirements
-                )
+                settings = noarch[pkg.build_ref] if pkg.subdir == "noarch" else None
+                image = self.ensure_image(pkg, platform, root, current[ref], settings)
                 if images_only:
                     continue
                 tags = (ref, alias) if pkg == history.newest else (ref,)

@@ -39,7 +39,7 @@ DEFAULT_CHANNELS: tuple[Channel, ...] = (
 
 
 @dataclass(frozen=True)
-class ContainerRequirements:
+class ContainerSettings:
     """Container settings from a rendered package recipe."""
 
     extended_base: bool = False

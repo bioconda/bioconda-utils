@@ -132,7 +132,7 @@ def test_scope_and_formats():
 )
 def test_noarch_eligibility(extra, expected):
     pkg = package(subdir="noarch")
-    noarch = {pkg.build_ref: pkg_test.ContainerRequirements.from_extra(extra)}
+    noarch = {pkg.build_ref: pkg_test.ContainerSettings.from_extra(extra)}
     assert list(repair.select_builds([pkg], noarch, job().options)) == expected
 
 
@@ -143,9 +143,9 @@ def test_native_rebuild_and_staging_only(monkeypatch, registry):
         repair, "download_package", lambda pkg, root: root / pkg.filename
     )
     monkeypatch.setattr(
-        pkg_test.ContainerRequirements,
+        pkg_test.ContainerSettings,
         "from_package",
-        lambda path: pkg_test.ContainerRequirements(extended_base=True),
+        lambda path: pkg_test.ContainerSettings(extended_base=True),
     )
     build = Mock()
     push = Mock(
@@ -214,9 +214,9 @@ def test_embedded_recipe(tmp_path, filename, body):
         info = tarfile.TarInfo(f"info/recipe/{filename}")
         info.size = len(body)
         archive.addfile(info, io.BytesIO(body.encode()))
-    assert pkg_test.ContainerRequirements.from_package(
-        path
-    ) == pkg_test.ContainerRequirements(extended_base=True)
+    assert pkg_test.ContainerSettings.from_package(path) == pkg_test.ContainerSettings(
+        extended_base=True
+    )
 
 
 def test_checksum_failure_prevents_build(monkeypatch, registry, tmp_path):
@@ -277,9 +277,9 @@ def test_select_builds_rejects_mismatched_build_number():
         {"additional_platforms": [42]},
     ],
 )
-def test_container_requirements_reject_malformed_settings(extra):
+def test_container_settings_reject_malformed_settings(extra):
     with pytest.raises(TypeError):
-        pkg_test.ContainerRequirements.from_extra(extra)
+        pkg_test.ContainerSettings.from_extra(extra)
 
 
 def test_noarch_manifest_is_published_once_per_tag(monkeypatch, registry):
@@ -290,11 +290,11 @@ def test_noarch_manifest_is_published_once_per_tag(monkeypatch, registry):
         repair, "download_package", lambda pkg, root: root / pkg.filename
     )
     settings = Mock(
-        return_value=pkg_test.ContainerRequirements.from_extra(
+        return_value=pkg_test.ContainerSettings.from_extra(
             {"additional_platforms": ["linux-aarch64"]}
         )
     )
-    monkeypatch.setattr(pkg_test.ContainerRequirements, "from_package", settings)
+    monkeypatch.setattr(pkg_test.ContainerSettings, "from_package", settings)
     for platform in (AMD64, ARM64):
         registry[manifests.platform_ref(ref, platform)] = {
             platform: f"{platform}-digest"

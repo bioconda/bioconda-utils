@@ -273,7 +273,7 @@ def build(
 
     logger.info("BUILD START %s", recipe)
 
-    container_requirements = pkg_test.ContainerRequirements()
+    container_settings = pkg_test.ContainerSettings()
 
     args: list[str] = []
     rattler_args: list[str] = []
@@ -297,7 +297,7 @@ def build(
         package_name = meta.meta["package"]["name"]
 
         is_noarch = bool(meta.get_value("build/noarch", default=False))
-        container_requirements = pkg_test.ContainerRequirements(
+        container_settings = pkg_test.ContainerSettings(
             extended_base=bool(
                 meta.get_value("extra/container", {}).get("extended-base", False)
             )
@@ -324,7 +324,7 @@ def build(
             rattler_args += ["--skip-existing", "all"]
 
         logger.debug("Build and Channel Args: %s", rattler_args)
-    base_image = container_requirements.base_image
+    base_image = container_settings.base_image
 
     build_failure_record = BuildFailureRecord(recipe.path)
     build_failure_record_existed_before_build = build_failure_record.exists()
