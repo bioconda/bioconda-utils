@@ -25,6 +25,7 @@ from conda_build import api
 from conda_build.exceptions import DependencyNeedsBuildingError
 
 from bioconda_utils.build_failure import BuildFailureRecord
+from bioconda_utils.build_string import UnsupportedBuildString
 from bioconda_utils.rattler.rattler_build_bridge import (
     get_rattler_build_global_variants_paths,
     get_rattler_cache_dir_path,
@@ -838,14 +839,19 @@ def build_recipes(
                 rattler_output_dir=rattler_output_dir,
                 global_variants=global_variants,
                 target_platform=target_platform,
+                validate_manifests=mulled_upload_target is not None
+                or container_export is not None,
             )
         except (
+            UnsupportedBuildString,
             DivergentBuildsError,
             RecipeRenderError,
             UnsatisfiableError,
             DependencyNeedsBuildingError,
         ) as exc:
-            if isinstance(exc, DivergentBuildsError):
+            if isinstance(exc, UnsupportedBuildString):
+                message = "BUILD ERROR: cannot publish container outputs for %s: %s"
+            elif isinstance(exc, DivergentBuildsError):
                 message = (
                     "BUILD ERROR: packages with divergent build strings in repository "
                     "for recipe %s. A build number bump is likely needed: %s"

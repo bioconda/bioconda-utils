@@ -65,11 +65,8 @@ def test_build_recipes_exports_without_upload_target(tmp_path, monkeypatch):
         build.graph, "build", Mock(return_value=(dag, {"one": [recipe]}))
     )
     monkeypatch.setattr(build, "load_rattler_build_global_variants", Mock())
-    monkeypatch.setattr(
-        build,
-        "get_package_paths",
-        Mock(return_value=[tmp_path / "one-1.0-h123_0.conda"]),
-    )
+    paths = Mock(return_value=[tmp_path / "one-1.0-h1234567_0.conda"])
+    monkeypatch.setattr(build, "get_package_paths", paths)
     image = build.MulledImage(
         PkgBuildRef("one", "1.0", "h123_0"), ContainerPlatform.LINUX_AMD64
     )
@@ -90,6 +87,7 @@ def test_build_recipes_exports_without_upload_target(tmp_path, monkeypatch):
         container_export=directory,
         mulled_upload_target=None,
     )
+    assert paths.call_args.kwargs["validate_manifests"] is True
     build_recipe.assert_called_once()
     assert build_recipe.call_args.kwargs["container_build"] is True
     export.assert_called_once_with(image, directory)

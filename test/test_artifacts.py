@@ -141,8 +141,8 @@ def test_upload_pr_artifacts_filters_packages_and_arm64_images(monkeypatch, tmp_
             "packages/linux-aarch64/samtools-1.0-0.conda": b"arm package",
             "packages/noarch/helper-1.0-0.conda": b"noarch package",
             "packages/linux-64/samtools-1.0-0.conda": b"x86 package",
-            "images/samtools---1.0--0.tar.gz": b"x86 image",
-            "images/samtools---1.0--0-arm64.tar.gz": b"arm image",
+            "images/samtools---1.0--h1234567_0.tar.gz": b"x86 image",
+            "images/samtools---1.0--h1234567_0-arm64.tar.gz": b"arm image",
         },
     )
     uploaded_packages = []
@@ -206,7 +206,7 @@ def test_upload_pr_artifacts_filters_packages_and_arm64_images(monkeypatch, tmp_
     assert uploaded_sources == [
         (
             uploaded_sources[0][0],
-            "quay.io/biocontainers/samtools:1.0--0",
+            "quay.io/biocontainers/samtools:1.0--h1234567_0",
             ContainerPlatform.LINUX_ARM64,
         )
     ]
@@ -294,7 +294,7 @@ def test_upload_pr_artifacts_uses_archive_platform_not_filename(monkeypatch, tmp
         archive,
         {
             "packages/linux-aarch64/samtools-1.0-0.conda": b"arm package",
-            "images/samtools---1.0--0-arm64.tar.gz": b"actually x86 image",
+            "images/samtools---1.0--h1234567_0-arm64.tar.gz": b"actually x86 image",
         },
     )
     uploaded_sources = []
@@ -343,13 +343,13 @@ def test_upload_pr_artifacts_uses_archive_platform_not_filename(monkeypatch, tmp
     ],
 )
 def test_image_archive_round_trip(platform, suffix):
-    package = _types.PkgBuildRef("my-tool", "1.2", "h123_0")
+    package = _types.PkgBuildRef("my-tool", "1.2", "h1234567_0")
     ref = _types.local_mulled_image_ref(package, platform)
     filename = artifacts.image_archive_filename(ref)
-    assert filename == f"my-tool---1.2--h123_0{suffix}.tar.gz"
+    assert filename == f"my-tool---1.2--h1234567_0{suffix}.tar.gz"
     assert (
         artifacts._canonical_image_ref(
             Path(filename), platform, BIOCONTAINERS, label=None
         )
-        == "quay.io/biocontainers/my-tool:1.2--h123_0"
+        == "quay.io/biocontainers/my-tool:1.2--h1234567_0"
     )
