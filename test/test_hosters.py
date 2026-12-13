@@ -245,9 +245,15 @@ def test_github_release_expanded_assets_matches_tag_prefixes(
     fetched = []
 
     class FakeRequester:
-        async def get_text_from_url(self, req_url: str) -> str:
-            fetched.append(req_url)
-            return pages[req_url]
+        async def get_text_from_url(self, url: str) -> str:
+            fetched.append(url)
+            return pages[url]
+
+        async def get_ftp_listing(self, url: str) -> list[str]:
+            raise AssertionError(f"Unexpected FTP request for {url}")
+
+        async def get_file_from_url(self, fname: Path, url: str, desc: str) -> None:
+            raise AssertionError(f"Unexpected file download from {url}")
 
     matches = asyncio.run(hoster.get_versions(FakeRequester(), hoster.vals["version"]))
     assert [m["version"] for m in matches] == expected_versions
