@@ -18,6 +18,8 @@ from typing import Any
 from .._types import (
     ALL_CONTAINER_PLATFORMS,
     ContainerPlatform,
+    PkgBuildRef,
+    QuayUploadTarget,
     docker_platform_staging_suffix,
     normalize_container_platform,
 )
@@ -54,6 +56,11 @@ class ManifestDescriptor:
     platform: ContainerPlatform
     digest: str
     source_ref: str
+
+
+def canonical_image_ref(image: PkgBuildRef, target: QuayUploadTarget) -> str:
+    """Return the Quay reference for an exact Conda build without a staging suffix."""
+    return f"quay.io/{target}/{image.name}:{image.version}--{image.build_string}"
 
 
 def platform_ref(canonical_ref: str, platform: ContainerPlatform) -> str:

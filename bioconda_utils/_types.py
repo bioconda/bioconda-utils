@@ -242,6 +242,10 @@ class PackageRecord(RepodataRecord):
     channel: Channel
     subdir: Subdir
 
+    @property
+    def build_ref(self) -> PkgBuildRef:
+        return PkgBuildRef(self.name, self.version, self.build)
+
 
 def parse_repodata_record(
     raw: object, *, filename: str = "", default_name: str | None = None

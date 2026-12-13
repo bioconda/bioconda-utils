@@ -28,16 +28,12 @@ from ..build_string import UnsupportedBuildString, parse_standard_build_string
 from ..conda.repodata import PackageQuery, RepoData
 from . import container_manifests as manifests
 from . import pkg_test, upload
-from .container_manifests import MulledImageRecord
+from .container_manifests import MulledImageRecord, canonical_image_ref
 
 logger = logging.getLogger(__name__)
 TARGET = QuayUploadTarget("biocontainers")
 AMD64 = ContainerPlatform.LINUX_AMD64
 ARM64 = ContainerPlatform.LINUX_ARM64
-
-
-def exact(pkg: PackageRecord) -> str:
-    return f"quay.io/{TARGET}/{pkg.name}:{pkg.version}--{pkg.build}"
 
 
 def discover(packages: list[str], since: int) -> dict[str, list[PackageRecord]]:
@@ -60,7 +56,7 @@ def group_packages(
         if pkg.name == "bioconda-repodata-patches":
             continue
         try:
-            alias = manifests.multiarch_ref(exact(pkg))
+            alias = manifests.multiarch_ref(canonical_image_ref(pkg.build_ref, TARGET))
         except UnsupportedBuildString as exc:
             if (pkg.timestamp or 0) >= since:
                 logger.warning("Skipping %s: %s", pkg.filename, exc)
@@ -76,7 +72,7 @@ def download(pkg: PackageRecord, root: Path) -> Path:
     if (
         not pkg.sha256
         or Path(pkg.filename).name != pkg.filename
-        or pkg_test.get_image_name(path) != (pkg.name, pkg.version, pkg.build)
+        or pkg_test.get_image_name(path) != pkg.build_ref
     ):
         raise ValueError(
             f"Missing checksum or invalid package filename: {pkg.filename}"
@@ -202,7 +198,7 @@ class Repair:
         root: Path,
         current: dict[ContainerPlatform, str],
     ) -> MulledImageRecord:
-        ref = exact(pkg)
+        ref = canonical_image_ref(pkg.build_ref, TARGET)
         if platform in current:
             return MulledImageRecord(ref, platform, ref, current[platform])
         staging = manifests.platform_ref(ref, platform)
@@ -231,13 +227,23 @@ class Repair:
             path, base_image=base, target_platform=platform
         )
         record = upload.mulled_upload(
-            pkg_test.get_image_name(path),
+            pkg.build_ref,
             TARGET,
             platform,
             use_existing_auth=self.use_existing_auth,
         )
         self.built += 1
         return record
+
+    def matches_older_build(
+        self, digest: str, platform: ContainerPlatform, older: list[PackageRecord]
+    ) -> bool:
+        for pkg in older:
+            canonical = canonical_image_ref(pkg.build_ref, TARGET)
+            for ref in (canonical, manifests.platform_ref(canonical, platform)):
+                if self.inspect(ref).get(platform) == digest:
+                    return True
+        return False
 
     def group(self, alias: str, records: list[PackageRecord], root: Path) -> None:
         histories = candidates(records, root)
@@ -251,9 +257,9 @@ class Repair:
                     continue
                 if self.images_only and (pkg.timestamp or 0) < self.since:
                     continue
-                current = self.inspect(exact(pkg))
+                current = self.inspect(canonical_image_ref(pkg.build_ref, TARGET))
                 image = self.image(pkg, platform, root, current)
-                self.publish(exact(pkg), [image], current)
+                self.publish(image.canonical_ref, [image], current)
                 if pkg != history[0]:
                     continue
                 existing = shared.get(platform)
@@ -261,14 +267,7 @@ class Repair:
                 if (
                     existing
                     and existing != image.digest
-                    and not any(
-                        self.inspect(ref).get(platform) == existing
-                        for old in history[1:]
-                        for ref in (
-                            exact(old),
-                            manifests.platform_ref(exact(old), platform),
-                        )
-                    )
+                    and not self.matches_older_build(existing, platform, history[1:])
                 ):
                     raise RuntimeError(
                         f"Preserving unidentified digest {existing} on {platform} at {alias}"

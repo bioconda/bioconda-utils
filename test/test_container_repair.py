@@ -9,11 +9,12 @@ from typer.testing import CliRunner
 from bioconda_utils import cli
 from bioconda_utils._types import Channel, PackageRecord, PackageSubdir
 from bioconda_utils.containers import repair
+from bioconda_utils.containers.container_manifests import canonical_image_ref
 from bioconda_utils.containers.repair import (
     AMD64,
     ARM64,
+    TARGET,
     Repair,
-    exact,
     group_packages,
     manifests,
 )
@@ -34,12 +35,22 @@ def package(build="h1234567_1", timestamp=10, subdir=PackageSubdir.LINUX_64):
     )
 
 
+def test_canonical_image_ref():
+    pkg = package()
+    assert (
+        canonical_image_ref(pkg.build_ref, TARGET)
+        == "quay.io/biocontainers/example:1--h1234567_1"
+    )
+
+
 @pytest.fixture
 def registry(monkeypatch):
     state = {}
     monkeypatch.setattr(repair, "native_container_platform", lambda: AMD64)
     monkeypatch.setattr(
-        manifests, "_current_descriptors", lambda ref, creds: state.get(ref)
+        manifests,
+        "_current_descriptors",
+        lambda ref, creds: state.get(ref),
     )
 
     def publish(ref, descriptors, *, creds):
@@ -60,15 +71,17 @@ def test_repair_keeps_old_platform_and_is_idempotent(registry):
     groups = group_packages([new, old, arm], 5)
     (alias,) = groups
     registry[alias] = {AMD64: "old", ARM64: "arm"}
-    registry[exact(old)] = {AMD64: "old"}
-    registry[exact(arm)] = {ARM64: "arm"}
-    registry[manifests.platform_ref(exact(new), AMD64)] = {AMD64: "new"}
+    registry[canonical_image_ref(old.build_ref, TARGET)] = {AMD64: "old"}
+    registry[canonical_image_ref(arm.build_ref, TARGET)] = {ARM64: "arm"}
+    registry[
+        manifests.platform_ref(canonical_image_ref(new.build_ref, TARGET), AMD64)
+    ] = {AMD64: "new"}
     plan = job(dry_run=True)
     assert plan.run(groups) == 0 and plan.changed == 2
-    assert exact(new) not in registry
+    assert canonical_image_ref(new.build_ref, TARGET) not in registry
     assert job(manifests_only=True).run(groups) == 0
     assert registry[alias] == {AMD64: "new", ARM64: "arm"}
-    assert registry[exact(new)] == {AMD64: "new"}
+    assert registry[canonical_image_ref(new.build_ref, TARGET)] == {AMD64: "new"}
     second = job()
     assert second.run(groups) == 0 and second.changed == 0
 
@@ -78,18 +91,20 @@ def test_preserve_unknown_digest(registry):
     groups = group_packages([pkg], 5)
     (alias,) = groups
     registry[alias] = {AMD64: "unknown"}
-    registry[exact(pkg)] = {AMD64: "candidate"}
+    registry[canonical_image_ref(pkg.build_ref, TARGET)] = {AMD64: "candidate"}
     assert job().run(groups) == 1
     assert registry[alias] == {AMD64: "unknown"}
 
 
 def test_conflict_fails_only_affected_variant(registry, caplog):
     valid = package("py311h1234567_1")
-    registry[exact(valid)] = {AMD64: "ok"}
+    registry[canonical_image_ref(valid.build_ref, TARGET)] = {AMD64: "ok"}
     groups = group_packages([package(), package("haaaaaaa_1", 9), valid], 5)
     assert job().run(groups) == 1
     assert "Conflicting builds" in caplog.text
-    assert registry[manifests.multiarch_ref(exact(valid))] == {AMD64: "ok"}
+    assert registry[
+        manifests.multiarch_ref(canonical_image_ref(valid.build_ref, TARGET))
+    ] == {AMD64: "ok"}
 
 
 def test_scope_and_formats(tmp_path):
@@ -126,7 +141,9 @@ def test_native_rebuild_and_staging_only(monkeypatch, registry):
     )
     build = Mock()
     push = Mock(
-        return_value=manifests.MulledImageRecord(exact(pkg), AMD64, "staging", "digest")
+        return_value=manifests.MulledImageRecord(
+            canonical_image_ref(pkg.build_ref, TARGET), AMD64, "staging", "digest"
+        )
     )
     monkeypatch.setattr(repair.pkg_test, "build_and_test_mulled_image", build)
     monkeypatch.setattr(repair.upload, "mulled_upload", push)
@@ -142,7 +159,7 @@ def test_native_rebuild_and_staging_only(monkeypatch, registry):
 
 def test_missing_old_image_is_never_rebuilt(monkeypatch, registry):
     arm = package(subdir=PackageSubdir.LINUX_AARCH64)
-    registry[exact(arm)] = {ARM64: "arm"}
+    registry[canonical_image_ref(arm.build_ref, TARGET)] = {ARM64: "arm"}
     build = Mock()
     monkeypatch.setattr(repair.pkg_test, "build_and_test_mulled_image", build)
     assert job().run(group_packages([arm, package(timestamp=1)], 5)) == 1
@@ -200,7 +217,7 @@ def test_checksum_failure_prevents_build(monkeypatch, registry, tmp_path):
 
 def test_cli_dry_run(monkeypatch, registry):
     pkg = package()
-    registry[exact(pkg)] = {AMD64: "digest"}
+    registry[canonical_image_ref(pkg.build_ref, TARGET)] = {AMD64: "digest"}
     discover = Mock(return_value=group_packages([pkg], 5))
     monkeypatch.setattr(repair, "discover", discover)
     monkeypatch.setattr(cli, "_configure_caches", Mock())
