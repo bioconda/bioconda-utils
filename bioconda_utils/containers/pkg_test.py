@@ -7,6 +7,7 @@ import logging
 import os
 import shlex
 import subprocess as sp
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from .._types import (
     ContainerPlatform,
     PackageSubdir,
     PkgBuildRef,
+    native_container_platform,
     normalize_additional_platforms,
 )
 from ..support.subproc import run
@@ -30,6 +32,9 @@ logger = logging.getLogger(__name__)
 
 # Will be provided to mulled-build via "CONDA_IMAGE" env var.
 CREATE_ENV_IMAGE = os.getenv("CREATE_ENV_IMAGE", "quay.io/bioconda/create-env:latest")
+
+# invfile.lua default when DEST_BASE_IMAGE is unset
+DEFAULT_DEST_BASE_IMAGE = "quay.io/bioconda/base-glibc-busybox-bash:latest"
 
 DEFAULT_CHANNELS: tuple[Channel, ...] = (
     Channel("conda-forge"),
@@ -474,6 +479,39 @@ def test_package_in_temporary_container(
         )
 
 
+def _ensure_local_images(
+    conda_image: str,
+    base_image: str | None,
+    target_platform: ContainerPlatform,
+) -> None:
+    """Pull the Docker-side helper images for *target_platform* before building.
+
+    mulled-build runs ``conda_image`` and ``base_image`` through involucro,
+    whose Docker client is pinned to API 1.32. Recent daemons reject those
+    pull requests outright, and involucro cannot select a non-native platform
+    variant when a single-platform copy of a multi-arch tag already exists
+    locally. Pulling explicitly with the docker CLI (which negotiates a modern
+    API and honors ``--platform``) avoids both problems. The pulls are
+    idempotent, and they point the local tag at the requested platform, so
+    repeated runs stay correct when the target platform changes.
+    """
+    if base_image is None:
+        base_image = DEFAULT_DEST_BASE_IMAGE
+    for ref in (conda_image, base_image):
+        result = run(
+            ["docker", "pull", "--platform", str(target_platform), ref],
+            check=False,
+            live=False,
+        )
+        if result.returncode != 0:
+            logger.warning(
+                "Could not pre-pull %s for %s; continuing and relying on "
+                "locally available images",
+                ref,
+                target_platform,
+            )
+
+
 def build_and_test_mulled_image(
     path: Path,
     name_override: str | None = None,
@@ -557,6 +595,19 @@ def build_and_test_mulled_image(
         raise ValueError("CONDA_IMAGE env var already exists!")
     else:
         env["CONDA_IMAGE"] = conda_image
+
+    # The bundled involucro wrapper execs "involucro" from PATH. Prefer the
+    # version installed alongside this interpreter (matching the pinned conda
+    # dependency, which understands --target-platform) over stale copies that
+    # may exist elsewhere on PATH.
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env["PATH"]])
+
+    # Helper images must exist locally for the target platform: involucro
+    # cannot pull them on recent Docker daemons (see _ensure_local_images).
+    _ensure_local_images(
+        conda_image, base_image, target_platform or native_container_platform()
+    )
+
     with tempfile.TemporaryDirectory() as d:
         p = run(cmd, env=env, cwd=d, live=live_logs, status="Building mulled image...")
 

@@ -80,7 +80,7 @@ prepare() {
                 '^\s*$|^#|^(alias\s+.*|module\s+[^\s]+\s+[^\s]+)\s+\<('"${gconv_modules_regex}"')(//|\s)' \
                 "${gconv_modules_file_tmp}" |
                 sed -nEe '1N;N;/^(#.*)\n.*\1/{D;D};P;D' | cat -s \
-                >"${gconv_path}"/gconv-modules
+                    >"${gconv_path}"/gconv-modules
             rm "${gconv_modules_file_tmp}"
         fi
 
