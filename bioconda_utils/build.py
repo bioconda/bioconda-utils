@@ -107,10 +107,10 @@ def _test_container(
     live_logs: bool,
     target_platform: ContainerPlatform | None,
 ) -> MulledImage | None:
-    """Use a temporary container for native tests when no image is needed."""
+    """Test directly in a container from a pre-solved spec when no image is needed."""
     if not require_image and container_platform_is_native(target_platform):
         try:
-            result = pkg_test.test_package_in_temporary_container(
+            result = pkg_test.run_presolved_container_test(
                 path,
                 base_image=base_image,
                 conda_image=conda_image,

@@ -422,7 +422,7 @@ def _test_inputs(
     return conda_bld_dir, spec, resolved_channels, tests
 
 
-def test_package_in_temporary_container(
+def run_presolved_container_test(
     path: Path,
     channels: Sequence[Channel] = DEFAULT_CHANNELS,
     base_image: str | None = None,
@@ -430,7 +430,7 @@ def test_package_in_temporary_container(
     live_logs: bool = True,
 ) -> sp.CompletedProcess | None:
     """
-    Test a built package in a temporary container from a pre-solved spec.
+    Test a built package in a container from a pre-solved explicit spec.
 
     This path does not create the BioContainers production image. It exists as
     a faster native-platform test path. If the host-side pre-solve cannot
@@ -468,7 +468,7 @@ def test_package_in_temporary_container(
             logger.info("Pre-solve failed, falling back to mulled-build")
             return None
 
-        logger.info("Using pre-solved explicit spec for temporary container test")
+        logger.info("Using pre-solved explicit spec for container test")
         return _test_with_explicit_spec(
             spec_path,
             tests,
