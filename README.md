@@ -53,6 +53,9 @@ Or use the Just wrappers around the Pixi tasks:
 just global-install
 ```
 
+Container builds require Docker Engine 25 or newer (Docker API 1.44). Older
+docker daemons are unsupported.
+
 Docker builds use the image tag matching the leading `X.Y.Z` of the installed
 version, including development versions (for example, `5.1.1.dev189` uses
 `quay.io/bioconda/bioconda-utils-build-env-cos7:5.1.1`). A matching local image
