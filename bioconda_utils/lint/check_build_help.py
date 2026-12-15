@@ -173,6 +173,22 @@ class cython_needs_compiler(LintCheck):
             self.message()
 
 
+class misplaced_ignore_run_exports(LintCheck):
+    """Put ``ignore_run_exports`` in the ``build`` section
+
+    Move the key out of ``requirements`` and into the ``build`` section
+    of the same recipe or output. Conda-build reads this setting from
+    ``build/ignore_run_exports``.
+    """
+
+    def check_recipe(self, recipe: Recipe) -> None:
+        for path, requirements in recipe.get_all_section_occurrences(
+            "requirements"
+        ).items():
+            if isinstance(requirements, dict) and "ignore_run_exports" in requirements:
+                self.message(section=f"{path}/ignore_run_exports")
+
+
 class missing_run_exports(LintCheck):
     """Recipe should have a run_exports statement for each package, ensuring correct pinning in downstream packages
 
