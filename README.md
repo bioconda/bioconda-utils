@@ -53,6 +53,9 @@ Or use the Just wrappers around the Pixi tasks:
 just global-install
 ```
 
+Container builds require Docker Engine 25 or newer (Docker API 1.44). Older
+docker daemons are unsupported.
+
 Docker builds use the image tag matching the leading `X.Y.Z` of the installed
 version, including development versions (for example, `5.1.1.dev189` uses
 `quay.io/bioconda/bioconda-utils-build-env-cos7:5.1.1`). A matching local image
@@ -99,3 +102,59 @@ downloads, API lookups, and rattler-build use internal subdirectories under
 that shared root.
 `--cache` now takes a directory; the old filename-prefix and pickle cache
 formats and the separate `--repodata-cache` option are no longer supported.
+
+## Repairing Bioconda containers
+
+Preview the last seven days of package builds without writing to Quay.
+
+```bash
+bioconda-utils repair-containers --dry-run --since 7d
+bioconda-utils repair-containers --dry-run --package multiqc --since 90d
+```
+
+The default window is seven days, measured from the Conda package timestamp.
+Repeat `--package` to restrict the scan. Use `--refresh-repodata` to bypass
+cached repository data. The command reads the embedded recipe from verified
+package downloads, so it needs no recipes checkout.
+
+By default, repair reuses existing images, builds and tests missing images for
+all eligible platforms, and publishes manifests. Cross-platform builds require
+Docker configured with emulation such as QEMU. Repeat `--platform` to select
+which platforms to repair.
+
+To split native builds across CI runners, stage images in parallel and publish
+manifests once both jobs finish.
+
+```bash
+# On the amd64 runner
+bioconda-utils repair-containers --images-only --platform linux-64 --since 7d
+
+# On the arm64 runner
+bioconda-utils repair-containers --images-only --platform linux-aarch64 --since 7d
+
+# On either runner after both uploads finish
+bioconda-utils repair-containers --manifests-only --since 7d
+```
+
+Writes require Quay credentials or `--use-existing-auth`. Only run
+image builds on workers suitable for executing package tests. Noarch packages
+target amd64 and opt into arm64 via recipe metadata. The infrastructure package
+`bioconda-repodata-patches` and unsupported build strings are excluded.
+
+The newest build number wins independently for each platform and variant.
+Each exact conda build is published at its own image ref
+(`<name>:<version>--<build>`) and at a multi-arch ref (`<name>:<version>`,
+plus a variant prefix where relevant). Exact-build refs are immutable; the
+multi-arch ref is a floating tag that moves to the newest build number when
+one appears (for example, adding `_1` moves `samtools:1.24` from `_0` to `_1`
+while `samtools:1.24--<old-hash>_0` stays available). Variants that must
+coexist on the same platform need distinct build-string prefixes. For example,
+`arrow21h1234567_0` and `arrow22h7654321_0` produce separate multi-arch tags.
+Changing only the hash gives both variants the same multi-arch tag.
+
+Repair rejects duplicate build numbers for the newest build of each multi-arch
+tag and platform, and for every revision selected for repair. Older revisions
+outside the window can still identify an existing digest, even if several
+builds share a revision. Repair never rebuilds them. Conflicts, missing required images
+and shared digests that cannot be identified as older builds cause a nonzero
+exit while independent groups continue. Serialize manifest writers in CI.

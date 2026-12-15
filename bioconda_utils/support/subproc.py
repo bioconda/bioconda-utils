@@ -14,6 +14,7 @@ import fnmatch
 import logging
 import os
 import queue
+import re
 import subprocess as sp
 from collections import deque
 from collections.abc import Sequence
@@ -23,6 +24,16 @@ from typing import Any
 from .logsetup import progress_display
 
 logger = logging.getLogger(__name__)
+
+# CSI/OSC escape sequences emitted by colored child processes. Rich treats
+# terminal-compatible output as a TTY even when stdout is a pipe, so tools such
+# as anaconda-client can interleave these codes with a secret (for example
+# while highlighting parts of a token).
+_ANSI_ESCAPE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)"
+    r"|\x1b[@-Z\\-_]"
+)
 
 
 ENV_VAR_WHITELIST = [
@@ -107,6 +118,19 @@ def sandboxed_env(env):
         os_environ.update(orig)
 
 
+@contextlib.contextmanager
+def _suspend_live_display(enabled):
+    live = progress_display.live
+    was_started = enabled and live.is_started
+    if was_started:
+        live.stop()
+    try:
+        yield
+    finally:
+        if was_started:
+            live.start(refresh=True)
+
+
 def run(
     cmds: list[str],
     env: dict[str, str] | None = None,
@@ -155,7 +179,6 @@ def run(
         # A single secret passed as a bare string: wrap it so it is redacted
         # as a whole instead of being iterated character by character.
         secrets = [secrets]
-    active_secrets = secrets
 
     def pushqueue(out, pipe):
         """Reads from a pipe and pushes into a queue, pushing "None" to
@@ -165,12 +188,22 @@ def run(
         out.put(None)  # End-of-data-token
 
     def redact_secrets(arg: str) -> str:
-        """Redacts secrets in **arg**"""
-        if active_secrets:
-            for mitem in active_secrets:
-                if mitem:
-                    arg = arg.replace(mitem, "<hidden>")
-        return arg
+        """Redacts secrets in **arg**, including ANSI-colored secrets.
+
+        Child processes may colorize parts of a secret while highlighting
+        output. Match against the ANSI-stripped text; if that finds a secret,
+        log the stripped, redacted text instead so no escape sequence can
+        split the secret past the replacement.
+        """
+        if not secrets:
+            return arg
+        stripped = _ANSI_ESCAPE.sub("", arg)
+        redacted = stripped
+        for secret in secrets:
+            if secret:
+                redacted = redacted.replace(secret, "<hidden>")
+                arg = arg.replace(secret, "<hidden>")
+        return redacted if redacted != stripped else arg
 
     log_cmd = " ".join(redact_secrets(arg) for arg in cmds)
 
@@ -187,26 +220,30 @@ def run(
         bufsize=4,
         **kwargs,
     ) as proc:
-        # Start threads reading stdout/stderr and pushing it into queue q
-        out_thread = Thread(target=pushqueue, args=(logq, proc.stdout))
-        err_thread = Thread(target=pushqueue, args=(logq, proc.stderr))
-        out_thread.daemon = True  # Do not wait for these threads to terminate
-        err_thread.daemon = True
-        out_thread.start()
-        err_thread.start()
+        # Start threads reading captured streams and pushing them into queue q.
+        pipes = [pipe for pipe in (proc.stdout, proc.stderr) if pipe is not None]
+        threads = [Thread(target=pushqueue, args=(logq, pipe)) for pipe in pipes]
+        for thread in threads:
+            thread.daemon = True  # Do not wait for these threads to terminate
+            thread.start()
 
         def handle_output(output_lines):
             try:
-                for _ in range(2):  # Run until we've got both `None` tokens
+                for _ in threads:  # Run until every captured stream has closed
                     for pipe, line in iter(logq.get, None):
                         line = redact_secrets(line.decode(errors="replace").rstrip())
                         output_lines.append(line)
                         if live:
                             if pipe == proc.stdout:
-                                prefix = "OUT"
+                                stream = "OUT"
                             else:
-                                prefix = "ERR"
-                            mylogger.log(loglevel, "(%s) %s", prefix, line)
+                                stream = "ERR"
+                            mylogger.log(
+                                loglevel,
+                                "%s",
+                                line,
+                                extra={"bioconda_subprocess_stream": stream},
+                            )
             except Exception:
                 proc.kill()
                 proc.wait()
@@ -254,7 +291,7 @@ def run(
                     returncode,
                     " ".join(masked_cmds),
                 )
-            if not live:
+            if not live and not quiet_failure:
                 logger.error("STDOUT+STDERR:\n%s", output)
             if check:
                 raise sp.CalledProcessError(returncode, masked_cmds, output=output)

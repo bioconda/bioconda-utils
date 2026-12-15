@@ -41,8 +41,9 @@ include-package-data = true
 bioconda_utils = [
     "bioconda_utils-requirements.txt",
     "bioconda_utils-requirements-docs.txt",
-    "bioconda_utils-conda_build_config.yaml",
+    "conda_build_config.yaml",
     "config.schema.yaml",
+    "containers/registries.conf",
     "templates/*",
     "templates/css/*",
     "maintainers.yaml",
@@ -60,6 +61,9 @@ python_files = ["test/test_*py"]
 [tool.flake8]
 max_line_length = 99
 exclude = [".git", "__pycache__", "docs/source/conf.py"]
+
+[tool.pyrefly]
+search-path = ["test"]
 
 [tool.ty.src]
 exclude = []

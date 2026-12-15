@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from bioconda_utils._types import ContainerPlatform
+from bioconda_utils.build_string import UnsupportedBuildString
 from bioconda_utils.containers import container_manifests
 from bioconda_utils.containers.container_manifests import (
     ManifestDescriptor,
@@ -78,17 +79,46 @@ def test_multiarch_ref_passes_through_version_only_tags():
     )
 
 
-def test_multiarch_ref_handles_old_style_build_number():
-    assert (
-        container_manifests.multiarch_ref("quay.io/biocontainers/samtools:1.2--0")
-        == "quay.io/biocontainers/samtools:1.2"
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "quay.io/biocontainers/samtools:1.2--0",
+        "quay.io/biocontainers/sra-tools:3.4.1--2_linux_64",
+        "quay.io/biocontainers/seidr:0.14.2--nompi_h1234567",
+        "quay.io/biocontainers/ssdrippipeline:1.0--kuan",
+    ],
+)
+def test_multiarch_ref_rejects_unsupported_build_string(ref):
+    with pytest.raises(UnsupportedBuildString, match="Unsupported build string"):
+        container_manifests.multiarch_ref(ref)
+
+
+def test_reconcile_manifests_rejects_unsupported_build_string(monkeypatch):
+    canonical = "quay.io/biocontainers/sra-tools:3.4.1--2_linux_64"
+    records = [
+        MulledImageRecord(
+            canonical,
+            ContainerPlatform.LINUX_AMD64,
+            f"{canonical}-amd64",
+            "sha256:" + "a" * 64,
+        )
+    ]
+    calls = []
+    monkeypatch.setattr(
+        container_manifests,
+        "reconcile_manifest",
+        lambda ref, grouped, *_args, **_kwargs: calls.append((ref, grouped)) or True,
     )
+
+    with pytest.raises(UnsupportedBuildString, match="Unsupported build string"):
+        container_manifests.reconcile_manifests(records)
+    assert calls == []
 
 
 def test_reconcile_manifests_creates_multiarch_index_from_different_build_hashes(
     monkeypatch,
 ):
-    """Two architectures with different build strings combine under one multi-arch tag."""
+    """Two architectures with different build strings combine under one multi-arch ref."""
     records = [
         MulledImageRecord(
             canonical_ref=f"quay.io/biocontainers/samtools:1.24--{build}",
@@ -110,23 +140,23 @@ def test_reconcile_manifests_creates_multiarch_index_from_different_build_hashes
 
     assert container_manifests.reconcile_manifests(records) == (3, 3)
     refs = {ref for ref, _ in calls}
-    # Two exact per-arch tags + one multi-arch tag
+    # Two exact build refs + one multi-arch ref
     assert refs == {
         "quay.io/biocontainers/samtools:1.24--h9dcdb79_1",
         "quay.io/biocontainers/samtools:1.24--h391949c_1",
         "quay.io/biocontainers/samtools:1.24",
     }
-    # The multi-arch call gets both records
+    # The multi-arch ref gets both records
     multiarch_call = next(
         c for c in calls if c[0] == "quay.io/biocontainers/samtools:1.24"
     )
     assert len(multiarch_call[1]) == 2
 
 
-def test_reconcile_manifests_separates_variant_matrix_into_distinct_multiarch_tags(
+def test_reconcile_manifests_separates_variant_matrix_into_distinct_multiarch_refs(
     monkeypatch,
 ):
-    """Different python variants produce different multi-arch tags."""
+    """Different python variants produce different multi-arch refs."""
     records = [
         MulledImageRecord(
             canonical_ref=f"quay.io/biocontainers/htseq:2.1.2--{build}",
@@ -262,7 +292,7 @@ def test_reconcile_is_idempotent(monkeypatch):
     ]
     monkeypatch.setattr(
         container_manifests,
-        "_current_descriptors",
+        "inspect_manifest",
         lambda *_args: {
             ContainerPlatform.LINUX_AMD64: "sha256:" + "a" * 64,
             ContainerPlatform.LINUX_ARM64: "sha256:" + "b" * 64,
@@ -308,7 +338,7 @@ def test_current_descriptors_inspects_index_once(monkeypatch):
     monkeypatch.setattr(container_manifests.oci, "skopeo_env", dict)
     monkeypatch.setattr(container_manifests.oci, "skopeo_bin", lambda: "skopeo")
 
-    assert container_manifests._current_descriptors(canonical, None) == {
+    assert container_manifests.inspect_manifest(canonical, None) == {
         ContainerPlatform.LINUX_AMD64: digest
     }
     assert len(calls) == 1
@@ -336,7 +366,7 @@ def test_current_descriptors_inspects_single_image_twice(monkeypatch):
     monkeypatch.setattr(container_manifests.oci, "skopeo_env", dict)
     monkeypatch.setattr(container_manifests.oci, "skopeo_bin", lambda: "skopeo")
 
-    assert container_manifests._current_descriptors(canonical, None) == {
+    assert container_manifests.inspect_manifest(canonical, None) == {
         ContainerPlatform.LINUX_ARM64: digest
     }
     assert [call[0] for call in calls] == [
@@ -394,7 +424,7 @@ def test_current_descriptors_normalizes_registry_platform_variants(monkeypatch):
         lambda *_args: manifest,
     )
 
-    assert container_manifests._current_descriptors(canonical, None) == {
+    assert container_manifests.inspect_manifest(canonical, None) == {
         ContainerPlatform.LINUX_AMD64: "sha256:" + "a" * 64,
         ContainerPlatform.LINUX_ARM64: "sha256:" + "b" * 64,
     }
@@ -483,7 +513,7 @@ def test_reconcile_publishes_and_verifies(monkeypatch):
     )
     monkeypatch.setattr(
         container_manifests,
-        "_current_descriptors",
+        "inspect_manifest",
         lambda *_args: next(current),
     )
     published = []
@@ -530,7 +560,7 @@ def test_reconcile_preserves_existing_arm64_when_only_amd64_is_updated(monkeypat
     )
     monkeypatch.setattr(
         container_manifests,
-        "_current_descriptors",
+        "inspect_manifest",
         lambda *_args: next(current),
     )
     published = []
@@ -577,7 +607,7 @@ def test_reconcile_preserves_existing_amd64_when_only_arm64_is_updated(monkeypat
     )
     monkeypatch.setattr(
         container_manifests,
-        "_current_descriptors",
+        "inspect_manifest",
         lambda *_args: next(current),
     )
     published = []
@@ -615,7 +645,7 @@ def test_reconcile_publishes_arm64_only_manifest(monkeypatch):
     current = iter([None, desired])
     monkeypatch.setattr(
         container_manifests,
-        "_current_descriptors",
+        "inspect_manifest",
         lambda *_args: next(current),
     )
     published = []
@@ -637,7 +667,7 @@ def test_reconcile_rejects_manifest_with_no_available_images(monkeypatch):
     canonical = "quay.io/biocontainers/samtools:1.20--0"
     monkeypatch.setattr(
         container_manifests,
-        "_current_descriptors",
+        "inspect_manifest",
         lambda *_args: None,
     )
 
@@ -672,7 +702,7 @@ def test_initial_publish_succeeds_when_no_manifest_exists(monkeypatch):
     current = iter([None, desired])
     monkeypatch.setattr(
         container_manifests,
-        "_current_descriptors",
+        "inspect_manifest",
         lambda *_args: next(current),
     )
     published = []

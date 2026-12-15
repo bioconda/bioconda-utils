@@ -9,7 +9,7 @@ from aiohttp import web
 
 from bioconda_utils import cli
 from bioconda_utils._types import Channel, Config
-from bioconda_utils.conda.repodata import RepoData
+from bioconda_utils.conda.repodata import PackageQuery, RepoData
 from bioconda_utils.support.caching import get_cache_root, memoize
 from bioconda_utils.support.parallel import worker_pool
 from bioconda_utils.support.upstreamcache import fetch_cached
@@ -97,7 +97,7 @@ def test_repodata_uses_shared_cache_root(tmp_path, monkeypatch):
     monkeypatch.setattr(RepoData, "config", Config(channels=[Channel("bioconda")]))
     raw = json.dumps({"info": {"subdir": "noarch"}, "packages": {}}).encode()
     monkeypatch.setattr(RepoData, "_download_repository", lambda *_args: raw)
-    assert RepoData().get_package_data("name", platform="noarch") == []
+    assert RepoData().get_package_names(PackageQuery(subdirs=("noarch",))) == []
     assert len(list((root / "repodata-v2").glob("*.sqlite"))) == 1
 
 

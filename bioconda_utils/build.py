@@ -4,15 +4,18 @@ Package Builder
 
 from __future__ import annotations
 
+import gzip
 import itertools
 import logging
 import os
 import shutil
 import subprocess as sp
+import tempfile
+import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import networkx as nx
 import psutil
@@ -22,7 +25,9 @@ from conda_build import api
 from conda_build.exceptions import DependencyNeedsBuildingError
 
 from bioconda_utils.build_failure import BuildFailureRecord
+from bioconda_utils.build_string import UnsupportedBuildString
 from bioconda_utils.rattler.rattler_build_bridge import (
+    get_rattler_build_global_variants_paths,
     get_rattler_cache_dir_path,
     load_rattler_build_global_variants,
     render_rattler_recipe,
@@ -43,9 +48,11 @@ from ._types import (
     RecipePath,
     container_platform_is_native,
     container_platform_to_package_subdir,
+    local_mulled_image_ref,
     native_container_platform,
 )
 from .conda.conda_build_bridge import (
+    RecipeRenderError,
     get_conda_build_config_files,
     load_conda_build_config,
     load_first_metadata,
@@ -57,6 +64,7 @@ from .conda.recipes import (
 )
 from .conda.repodata import RepoData
 from .containers import docker_utils, pkg_test, upload
+from .containers.artifacts import image_archive_filename
 from .containers.container_manifests import write_image_record
 from .recipes import BuildSystem, get_package_paths
 from .support.logsetup import format_recipes
@@ -88,6 +96,59 @@ def mulled_image_metadata(
         pkg_ref=pkg_ref,
         target_platform=target_platform or native_container_platform(),
     )
+
+
+def _test_container(
+    path: Path,
+    *,
+    require_image: bool,
+    base_image: str,
+    conda_image: str,
+    live_logs: bool,
+    target_platform: ContainerPlatform | None,
+) -> MulledImage | None:
+    """Test directly in a container from a pre-solved spec when no image is needed."""
+    if not require_image and container_platform_is_native(target_platform):
+        try:
+            result = pkg_test.run_presolved_container_test(
+                path,
+                base_image=base_image,
+                conda_image=conda_image,
+                live_logs=live_logs,
+            )
+            # If host-side dependency resolution fails, retry with mulled-build.
+            if result is not None:
+                return None
+        except (OSError, RuntimeError, ValueError, sp.CalledProcessError) as exc:
+            logger.info(
+                "Pre-solved test failed (%s), falling back to mulled-build", exc
+            )
+    pkg_test.build_and_test_mulled_image(
+        path,
+        base_image=base_image,
+        conda_image=conda_image,
+        live_logs=live_logs,
+        target_platform=target_platform,
+    )
+    return mulled_image_metadata(pkg_test.get_image_name(path), target_platform)
+
+
+def export_container(image: MulledImage, directory: Path) -> None:
+    """Save a built image using the filename expected by handle-merged-pr."""
+    ref = local_mulled_image_ref(image.pkg_ref, image.target_platform)
+    directory.mkdir(parents=True, exist_ok=True)
+    archive = directory / image_archive_filename(ref)
+    logger.info("Saving %s to %s", ref, archive)
+    # Keep incomplete archives out of the artifact glob, even on write errors.
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        pending = Path(tmp) / "image.gz"
+        with sp.Popen(["docker", "save", ref], stdout=sp.PIPE) as process:
+            assert process.stdout is not None
+            with gzip.open(pending, "wb", compresslevel=zlib.Z_BEST_SPEED) as output:
+                shutil.copyfileobj(process.stdout, output)
+            if process.wait():
+                raise sp.CalledProcessError(process.returncode, process.args)
+        pending.replace(archive)
 
 
 def conda_build_purge() -> None:
@@ -139,7 +200,7 @@ def build(
     force: bool,
     channels: Sequence[Channel],
     pkg_paths: list[Path] | None = None,
-    mulled_build_and_test: bool = True,
+    container_test: bool = True,
     docker_builder: docker_utils.RecipeBuilder | None = None,
     raise_error: bool = False,
     linter: lint.Linter | None = None,
@@ -148,10 +209,8 @@ def build(
     dag: nx.DiGraph | None = None,
     skiplist_leaves: bool = False,
     live_logs: bool = True,
-    presolved_mulled_build_and_test: bool = True,
-    mulled_upload_target: QuayUploadTarget | None = None,
+    container_build: bool = False,
     target_platform: ContainerPlatform | None = None,
-    use_existing_auth: bool = False,
 ) -> BuildResult:
     """
     Build a single recipe for a single env
@@ -163,8 +222,7 @@ def build(
       rattler_output_dir: Path to directory rattler recipes will be built to
       force: Whether to force building packages even if they already exist
       pkg_paths: List of paths to expected packages
-      mulled_build_and_test: Build the mulled container and run the recipe's
-        tests inside it (wraps `mulled-build build-and-test`).
+      container_test: Run package tests in a container, which may be temporary.
       channels: Explicit channels for dependency resolution, highest priority first.
       docker_builder : docker_utils.RecipeBuilder object
         Use this docker builder to build the recipe, copying over the built
@@ -178,8 +236,7 @@ def build(
         mulled container. None uses the native platform.
       skiplist_leaves: If True, blacklist leaf packages that fail to build
       live_logs: If True, enable live logging during the build process
-      use_existing_auth: Use existing Docker/skopeo registry auth when no
-        QUAY_LOGIN or QUAY_OAUTH_TOKEN is configured.
+      container_build: Require a reusable image even for native tests.
     """
     if record_build_failure and not dag:
         raise ValueError("record_build_failure requires dag to be set")
@@ -188,47 +245,41 @@ def build(
         pkg_paths = []
 
     if linter:
-        match recipe.build_system:
-            case BuildSystem.RATTLER:
-                logger.warning(
-                    "Linting is currently only implemented for conda-build recipes. Skipping rattler-build recipe: %s",
-                    recipe,
-                )
-            case BuildSystem.CONDA:
-                logger.info("Linting recipe %s", recipe)
-                linter.clear_messages()
-                if linter.lint([recipe]):
-                    # One log record per finding instead of a single record
-                    # holding the whole report: each message stays attributable
-                    # and greppable, and the logger adds its own level and
-                    # timestamp per finding. The severity prefix inside the
-                    # message is the check's own severity, which is not always
-                    # ERROR (only ERROR-or-worse fails the build).
-                    for msg in linter.get_messages():
-                        logger.error("%s", msg.get_report_message())
-                    logger.error(
-                        "The recipe %s failed linting. See "
-                        "https://bioconda.github.io/contributor/linting.html for details.",
-                        recipe,
-                    )
-                    return BuildResult(False, None)
-                logger.info("Lint checks passed")
+        logger.info("Linting recipe %s", recipe)
+        linter.clear_messages()
+        if linter.lint([recipe]):
+            # One log record per finding instead of a single record
+            # holding the whole report: each message stays attributable
+            # and greppable, and the logger adds its own level and
+            # timestamp per finding. The severity prefix inside the
+            # message is the check's own severity, which is not always
+            # ERROR (only ERROR-or-worse fails the build).
+            for msg in linter.get_messages():
+                logger.error("%s", msg.get_report_message())
+            logger.error(
+                "The recipe %s failed linting. See "
+                "https://bioconda.github.io/contributor/linting.html for details.",
+                recipe,
+            )
+            return BuildResult(False, None)
+        logger.info("Lint checks passed")
 
     # Copy env allowing only whitelisted vars
     whitelisted_env = {
-        k: str(v)
+        k: v
         for k, v in os.environ.items()
         if allowed_env_var(k, docker_builder is not None)
     }
 
     logger.info("BUILD START %s", recipe)
 
-    use_base_image = None
+    container_settings = pkg_test.ContainerSettings()
 
     args: list[str] = []
     rattler_args: list[str] = []
 
     package_name: str = ""
+    is_noarch: bool = False
 
     if recipe.build_system == BuildSystem.CONDA:
         args = ["--override-channels", "--no-anaconda-upload"]
@@ -246,10 +297,12 @@ def build(
         package_name = meta.meta["package"]["name"]
 
         is_noarch = bool(meta.get_value("build/noarch", default=False))
-        use_base_image = meta.get_value("extra/container", {}).get(
-            "extended-base", False
+        container_settings = pkg_test.ContainerSettings(
+            extended_base=bool(
+                meta.get_value("extra/container", {}).get("extended-base", False)
+            )
         )
-    elif recipe.build_system == BuildSystem.RATTLER and docker_builder is not None:
+    elif recipe.build_system == BuildSystem.RATTLER:
         # We only need the rattler_args when building with docker_builder. When building without
         # docker we use py-rattler-build's bindings directly in the code.
 
@@ -261,23 +314,17 @@ def build(
             ),
         )[0]
 
-        is_noarch: bool = bool(rendered_recipe.recipe.build.noarch)
+        is_noarch = bool(rendered_recipe.recipe.build.noarch)
         package_name = rendered_recipe.recipe.package.name
 
         rattler_args = []
         if force:
-            rattler_args += ['--skip-existing "none"']
+            rattler_args += ["--skip-existing", "none"]
         else:
-            rattler_args += ['--skip-existing "all"']
-        channels_to_use = ["local"] + [c for c in channels if c != "local"]
-        for channel in channels_to_use:
-            rattler_args += ["-c", channel]
+            rattler_args += ["--skip-existing", "all"]
 
         logger.debug("Build and Channel Args: %s", rattler_args)
-    if use_base_image:
-        base_image = "quay.io/bioconda/base-glibc-debian-bash:3.1"
-    else:
-        base_image = "quay.io/bioconda/base-glibc-busybox-bash:3.1"
+    base_image = container_settings.base_image
 
     build_failure_record = BuildFailureRecord(recipe.path)
     build_failure_record_existed_before_build = build_failure_record.exists()
@@ -331,35 +378,32 @@ def build(
                         cmd += [str(recipe.path / "meta.yaml")]
                         run(cmd, live=live_logs, status="Building recipe...")
                 case BuildSystem.RATTLER:
-                    # Convert domain values once for py-rattler-build's string API.
-                    rattler_channels = [str(channel) for channel in channels]
-                    recipe_file: Path = recipe.path / "recipe.yaml"
-                    local_variants_path: Path = recipe.path / "variants.yaml"
+                    rattler_build_cmd = [
+                        bin_for("rattler-build"),
+                        "build",
+                    ]  # , "--log-style", "simple"]
 
-                    recipe_s0 = rb.Stage0Recipe.from_file(recipe_file)
+                    variants = get_rattler_build_global_variants_paths()
 
-                    # merging variants
+                    if (local_variant := recipe.path / "variants.yaml").exists():
+                        variants.append(local_variant)
 
-                    variants: rb.VariantConfig = global_variants
-
-                    if local_variants_path.exists():
-                        local_variants = rb.VariantConfig.from_file(local_variants_path)
-                        variants = global_variants.merge(local_variants)
-
-                    # rendering recipe
-                    rendered_variants = recipe_s0.render(variants, render_config)
-
-                    built_package_names = []
-                    for variant in rendered_variants:
-                        # py-rattler-build streams its own progress to the
-                        # terminal, so no spinner is wrapped around it here.
-                        result = variant.run_build(
-                            tool_config,
-                            channels=rattler_channels,
-                            output_dir=rattler_output_dir,
+                    with sandboxed_env(whitelisted_env):
+                        cmd = (
+                            rattler_build_cmd
+                            + rattler_args
+                            + ["--recipe", str(recipe.path / "recipe.yaml")]
+                            + [
+                                item
+                                for variant in variants
+                                for item in ("--variant-config", str(variant))
+                            ]
+                            + ["--output-dir", str(rattler_output_dir)]
                         )
-                        built_package_names.extend(
-                            Path(p).name for p in result.packages
+                        run(
+                            cmd,
+                            live=live_logs,
+                            status="Building recipe...",
                         )
 
         logger.info(
@@ -392,71 +436,32 @@ def build(
     finally:
         report_resources(f"Finished build for {recipe}", docker_builder is not None)
 
-    if mulled_build_and_test:
-        logger.info("BUILD AND TEST START via mulled-build %s", recipe)
+    if container_test or container_build:
+        logger.info("CONTAINER TEST START %s", recipe)
         mulled_images: list[MulledImage] = []
-        # Use pre-solved test env unless we need the mulled-build image for upload
         for pkg_path in pkg_paths:
-            use_temporary_test_container = (
-                presolved_mulled_build_and_test
-                and not mulled_upload_target
-                and container_platform_is_native(target_platform)
-            )
-            built_mulled_image = False
             try:
                 report_resources(
-                    f"Starting mulled build for {pkg_path} on {target_platform or 'native'}"
+                    f"Starting container test for {pkg_path} on {target_platform or 'native'}"
                 )
-                if use_temporary_test_container:
-                    try:
-                        result = pkg_test.test_package_in_temporary_container(
-                            pkg_path,
-                            base_image=base_image,
-                            conda_image=mulled_conda_image,
-                            live_logs=live_logs,
-                        )
-                    except (
-                        OSError,
-                        RuntimeError,
-                        ValueError,
-                        sp.CalledProcessError,
-                    ) as exc:
-                        # A failure in the faster pre-solved path is recoverable:
-                        # retry through mulled-build before failing the recipe.
-                        logger.info(
-                            "Pre-solved test failed (%s), falling back to mulled-build",
-                            exc,
-                        )
-                        result = None
-                    if result is None:
-                        pkg_test.build_and_test_mulled_image(
-                            pkg_path,
-                            base_image=base_image,
-                            conda_image=mulled_conda_image,
-                            live_logs=live_logs,
-                            target_platform=target_platform,
-                        )
-                        built_mulled_image = True
-                else:
-                    pkg_test.build_and_test_mulled_image(
-                        pkg_path,
-                        base_image=base_image,
-                        conda_image=mulled_conda_image,
-                        live_logs=live_logs,
-                        target_platform=target_platform,
-                    )
-                    built_mulled_image = True
+                image = _test_container(
+                    pkg_path,
+                    require_image=container_build,
+                    base_image=base_image,
+                    conda_image=mulled_conda_image,
+                    live_logs=live_logs,
+                    target_platform=target_platform,
+                )
+                if image is not None:
+                    mulled_images.append(image)
             except sp.CalledProcessError:
                 logger.error("TEST FAILED: %s", recipe)
                 return BuildResult(False, None)
             finally:
                 report_resources(
-                    f"Finished mulled build for {pkg_path} on {target_platform or 'native'}"
+                    f"Finished container test for {pkg_path} on {target_platform or 'native'}"
                 )
             logger.info("TEST SUCCESS %s", recipe)
-            if built_mulled_image:
-                image_spec = pkg_test.get_image_name(pkg_path)
-                mulled_images.append(mulled_image_metadata(image_spec, target_platform))
         return BuildResult(True, mulled_images)
 
     return BuildResult(True, None)
@@ -632,7 +637,7 @@ def build_recipes(
     recipe_folder: Path,
     config: Config,
     recipes: list[RecipePath],
-    mulled_build_and_test: bool = True,
+    container_test: bool = True,
     force: bool = False,
     docker_builder: docker_utils.RecipeBuilder | None = None,
     label: str | None = None,
@@ -650,7 +655,8 @@ def build_recipes(
     live_logs: bool = True,
     exclude: list[str] | None = None,
     subdag_depth: int | None = None,
-    presolved_mulled_build_and_test: bool = True,
+    container_build: bool = False,
+    container_export: Path | None = None,
     fast_resolve: bool = True,
     target_platform: ContainerPlatform | None = None,
     image_records_dir: Path | None = None,
@@ -665,12 +671,13 @@ def build_recipes(
       packages: Glob indicating which packages should be considered. Note that packages
         matching the glob will still be filtered out by any blacklists
         specified in the config.
-      mulled_build_and_test: If true, build the mulled container and run the
-        recipe's tests inside it.
+      container_test: Run package tests in a container, which may be temporary.
       force: If true, build the recipe even though it would otherwise be filtered out.
       docker_builder: If specified, use to build all recipes
       label: If specified, use to label uploaded packages on anaconda. Default is "main" label.
       anaconda_upload: If true, upload the package(s) to anaconda.org.
+      container_build: Require a reusable image for each package.
+      container_export: Save tested images as Docker archives in this directory.
       mulled_upload_target: If specified, upload the mulled docker image to the given target
         on quay.io.
       check_channels: Channels to check to see if packages already exist in them.
@@ -760,6 +767,13 @@ def build_recipes(
     skipped_recipes: list[RecipePath] = []
     failed_uploads: list[Path] = []
 
+    # PR jobs export images for a later trusted upload without a registry target.
+    require_image = (
+        container_build
+        or container_export is not None
+        or mulled_upload_target is not None
+    )
+
     for recipe, name in recipe_jobs:
         platform = (
             container_platform_to_package_subdir(target_platform)
@@ -824,24 +838,30 @@ def build_recipes(
                 rattler_output_dir=rattler_output_dir,
                 global_variants=global_variants,
                 target_platform=target_platform,
+                validate_manifests=mulled_upload_target is not None
+                or container_export is not None,
             )
-        except DivergentBuildsError as exc:
-            logger.error(
-                "BUILD ERROR: packages with divergent build strings in repository "
-                "for recipe %s. A build number bump is likely needed: %s",
-                recipe,
-                exc,
-            )
-            failed.append(recipe)
-            for pkg in nx.algorithms.descendants(subdag, name):
-                skip_dependent[pkg].append(recipe)
-            continue
-        except (UnsatisfiableError, DependencyNeedsBuildingError) as exc:
-            logger.error(
-                "BUILD ERROR: could not determine dependencies for recipe %s: %s",
-                recipe,
-                exc,
-            )
+        except (
+            UnsupportedBuildString,
+            DivergentBuildsError,
+            RecipeRenderError,
+            UnsatisfiableError,
+            DependencyNeedsBuildingError,
+        ) as exc:
+            if isinstance(exc, UnsupportedBuildString):
+                message = "BUILD ERROR: cannot publish container outputs for %s: %s"
+            elif isinstance(exc, DivergentBuildsError):
+                message = (
+                    "BUILD ERROR: packages with divergent build strings in repository "
+                    "for recipe %s. A build number bump is likely needed: %s"
+                )
+            elif isinstance(exc, RecipeRenderError):
+                message = "BUILD ERROR: could not render recipe %s: %s"
+            else:
+                message = (
+                    "BUILD ERROR: could not determine dependencies for recipe %s: %s"
+                )
+            logger.error(message, recipe, exc)
             failed.append(recipe)
             for pkg in nx.algorithms.descendants(subdag, name):
                 skip_dependent[pkg].append(recipe)
@@ -851,7 +871,7 @@ def build_recipes(
             logger.info("Nothing to be done for recipe %s", recipe)
             continue
 
-        skip_rattler: str = "all" if not force else "none"
+        skip_rattler: Literal["all", "none"] = "all" if not force else "none"
         tool_config: rb.ToolConfiguration = rb.ToolConfiguration(
             skip_existing=skip_rattler, test_strategy="native", keep_build=False
         )
@@ -864,7 +884,7 @@ def build_recipes(
             rattler_output_dir=rattler_output_dir,
             force=force,
             pkg_paths=pkg_paths,
-            mulled_build_and_test=mulled_build_and_test,
+            container_test=container_test,
             channels=config.channels,
             docker_builder=docker_builder,
             linter=linter,
@@ -873,10 +893,8 @@ def build_recipes(
             record_build_failure=record_build_failures,
             skiplist_leaves=skiplist_leaves,
             live_logs=live_logs,
-            presolved_mulled_build_and_test=presolved_mulled_build_and_test,
-            mulled_upload_target=mulled_upload_target,
+            container_build=require_image,
             target_platform=target_platform,
-            use_existing_auth=use_existing_auth,
         )
 
         if not res.success:
@@ -885,6 +903,9 @@ def build_recipes(
                 skip_dependent[pkg].append(recipe)
         else:
             built_recipes.append(recipe)
+            if container_export is not None:
+                for image in res.mulled_images or []:
+                    export_container(image, container_export)
             if anaconda_upload:
                 for pkg in pkg_paths:
                     if not upload.anaconda_upload(pkg, label=label):

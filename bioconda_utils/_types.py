@@ -165,6 +165,13 @@ BuildFailureOutputFormat = Literal["table", "markdown"]
 type Subdir = PackageSubdir | Literal["noarch"]
 
 
+def normalize_additional_platforms(raw: object) -> list[PackageSubdir]:
+    """Keep recognized package subdirectories in recipe order."""
+    if not isinstance(raw, list):
+        return []
+    return [PackageSubdir(p) for p in raw if p in ALL_PACKAGE_SUBDIRS]
+
+
 class Channel(str):
     """Normalized, nonempty conda channel name or URL.
 
@@ -215,12 +222,14 @@ class Config:
 type RepoDataKey = tuple[Channel, Subdir]
 
 
-class PackageRecord(NamedTuple):
-    """The repodata fields bioconda-utils indexes for package queries.
+@dataclass(frozen=True, slots=True)
+class RepodataRecord:
+    """A normalized package entry parsed from repodata.
 
     Full repodata and CEP-16 package shards are both normalized to this shape
     before being written to the SQLite cache, so shard queries and full-repodata
-    fallbacks return identical results.
+    fallbacks return identical results. The record carries no repository
+    provenance; see :class:`PackageRecord` for a record that does.
     """
 
     name: str
@@ -228,11 +237,26 @@ class PackageRecord(NamedTuple):
     build: str
     build_number: int
     depends: tuple[str, ...] | None
+    filename: str = ""
+    sha256: str | None = None
+    timestamp: int | None = None  # Unix milliseconds
 
 
-def parse_package_record(
-    raw: object, *, default_name: str | None = None
-) -> PackageRecord:
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PackageRecord(RepodataRecord):
+    """A :class:`RepodataRecord` together with the repository publishing it."""
+
+    channel: Channel
+    subdir: Subdir
+
+    @property
+    def build_ref(self) -> PkgBuildRef:
+        return PkgBuildRef(self.name, self.version, self.build)
+
+
+def parse_repodata_record(
+    raw: object, *, filename: str = "", default_name: str | None = None
+) -> RepodataRecord:
     """Validate and normalize one repodata package record.
 
     Raises :class:`TypeError` for malformed records, allowing shard downloads
@@ -261,7 +285,14 @@ def parse_package_record(
         normalized_depends = tuple(depends)
     else:
         raise TypeError("package record has no valid depends list")
-    return PackageRecord(
+    checksum = raw.get("sha256")
+    if isinstance(checksum, bytes):  # CEP-16 shards use binary hashes
+        checksum = checksum.hex()
+    timestamp = raw.get("timestamp")
+    return RepodataRecord(
+        filename=filename,
+        sha256=checksum if isinstance(checksum, str) else None,
+        timestamp=int(timestamp) if isinstance(timestamp, (int, float)) else None,
         name=name,
         version=str(version),
         build=build,
@@ -374,7 +405,7 @@ def docker_platform_staging_suffix(target_platform: ContainerPlatform) -> str:
     leaves amd64 unsuffixed), this always appends a suffix -- including
     ``-amd64`` -- so every architecture gets a distinct registry tag that
     ``docker buildx imagetools create`` can assemble into a multi-platform
-    manifest at the unsuffixed canonical tag. Nothing in ``galaxy-tool-util``
+    manifest at the unsuffixed canonical ref. Nothing in ``galaxy-tool-util``
     produces these tags; they are a bioconda-utils convention used only by
     :func:`bioconda_utils.containers.container_manifests.platform_ref`.
     """

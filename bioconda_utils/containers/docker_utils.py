@@ -54,6 +54,7 @@ import tempfile
 from importlib.resources import as_file, files
 from pathlib import Path
 from shlex import quote
+from typing import Any, cast
 
 from packaging.version import Version
 
@@ -127,7 +128,6 @@ for subdir in {local_channel_subdirs}; do
   while IFS= read -r -d '' package; do
     destination='{self.container_staging}'/"${{subdir}}/${{package##*/}}"
     cp -- "${{package}}" "${{destination}}"
-    chown {self.user_info[uid]}:{self.user_info[gid]} "${{destination}}"
   done < <(
     find "${{output_subdir}}" -maxdepth 1 -type f \
       \( -name '*.tar.bz2' -o -name '*.conda' \) -print0
@@ -207,29 +207,17 @@ set -eo pipefail
 # a linux-64/linux-aarch64 and noarch directory within that directory, so we
 # make sure it exists before adding the channel.
 # Also ensure conda-build's local channel directory exists the same way.
-for local_channel in '/opt/conda/conda-bld' '{self.container_staging}'; do
-  mkdir -p "${{local_channel}}"/linux-64
-  mkdir -p "${{local_channel}}"/linux-aarch64
-  mkdir -p "${{local_channel}}"/noarch
-  conda index "${{local_channel}}"
-done
+mkdir -p "{self.container_staging}"/linux-64
+mkdir -p "{self.container_staging}"/linux-aarch64
+mkdir -p "{self.container_staging}"/noarch
+conda index "{self.container_staging}"
 
 # The actual building...
-# we explicitly point to the meta.yaml, in order to keep
-# conda-build from building all subdirectories
-rattler-build build -c file://{self.container_staging} {self.rattler_build_args} --recipe {self.container_recipe}/recipe.yaml --output-dir {self.container_staging} 2>&1
+# we explicitly point to the recipe.yaml, in order to keep
+# rattler-build from building all subdirectories
+rattler-build build {self.rattler_build_args} --recipe {self.container_recipe}/recipe.yaml --output-dir "{self.container_staging}" 2>&1
 
-# copy all built packages to the staging area
-find /opt/conda/conda-bld \
-  -name src_cache -prune -o \
-  -type f \( -name '*.tar.bz2' -o -name '*.conda' \) -print0 |
-  xargs -0 -- cp -t '{self.container_staging}/{arch}' --
-#While technically better, this is slower and more prone to breaking
-#cp `conda-build {self.conda_build_args} {self.container_recipe}/meta.yaml --output | grep -e '\.tar\.bz2$' -e '\.conda$')` {self.container_staging}/{arch}
-conda index {self.container_staging}
-# Ensure permissions are correct on the host.
-HOST_USER={self.user_info[uid]}
-chown $HOST_USER:$HOST_USER {self.container_staging}/{arch}/*
+conda index "{self.container_staging}"
 """
 
 # ----------------------------------------------------------------------------
@@ -260,7 +248,7 @@ class DockerCalledProcessError(sp.CalledProcessError):
 class RecipeBuilder:
     def __init__(
         self,
-        tag: str = "tmp-bioconda-builder",
+        image_name: str = "tmp-bioconda-builder",
         container_recipe: str = "/opt/recipe",
         container_staging: str = "/opt/host-conda-bld",
         requirements: Path | None = None,
@@ -282,9 +270,9 @@ class RecipeBuilder:
 
         Parameters
         ----------
-        tag : str
-            Tag to be used for the custom-build docker container. Mostly for
-            debugging purposes when you need to inspect the container.
+        image_name : str
+            Image name to use for the custom-build docker container. Mostly
+            for debugging purposes when you need to inspect the container.
 
         container_recipe : str
             Directory to which the host's recipe will be exported. Will be
@@ -381,7 +369,7 @@ class RecipeBuilder:
         self.build_image = build_image
         self.image_build_dir = image_build_dir
         self.docker_base_image = docker_base_image
-        self.docker_temp_image = tag
+        self.docker_temp_image = image_name
 
         # find and store user info
         uid = os.getuid()
@@ -400,7 +388,8 @@ class RecipeBuilder:
         # Identify conda-bld directory on the host.
         self.host_conda_bld = Path(conda_build_config.croot)
         # Pass on config to choose wheter to build .tar.bz2 or .conda format.
-        self.conda_pkg_format = conda_build_config.conda_pkg_format or ""
+        # Config initializes this dynamically; require it even though its type omits it.
+        self.conda_pkg_format = cast(Any, conda_build_config).conda_pkg_format or ""
 
         if use_host_conda_bld:
             self.pkg_dir = self.host_conda_bld
@@ -550,7 +539,7 @@ class RecipeBuilder:
             )
             raise
 
-        logger.info("DOCKER: Built docker image tag=%s", self.docker_temp_image)
+        logger.info("DOCKER: Built docker image %s", self.docker_temp_image)
         if self.image_build_dir is None:
             shutil.rmtree(build_dir)
         return p
@@ -598,6 +587,7 @@ class RecipeBuilder:
 
         # Write build script to tempfile
         build_dir = Path(os.path.realpath(tempfile.mkdtemp()))
+        variant_dir: Path | None = None
 
         match build_system:
             case BuildSystem.CONDA:
@@ -629,15 +619,34 @@ class RecipeBuilder:
                 build_args_list = [rattler_args]
                 global_variants = get_rattler_build_global_variants_paths()
 
-                # TODO (rb): should we also allow `conda_build_config.yaml` as per rattler-build docs?
-                local_variant: Path = recipe_dir / "variants.yaml"
-                global_variants.append(local_variant)
+                variant_dir = build_dir / "variants"
+                variant_dir.mkdir(exist_ok=True, parents=True)
+                variant_dir.chmod(0o755)
 
-                for variant in global_variants:
+                for i, variant in enumerate(global_variants):
                     if variant.exists():
-                        build_args_list.append(
-                            f"--variant-config {quote(variant.as_posix())}"
+                        variant_subdir = variant_dir / f"variant_{i}"
+                        variant_subdir.mkdir(exist_ok=True)
+                        variant_subdir.chmod(0o755)
+                        name = "conda_build_config.yaml"
+                        staged_variant = variant_subdir / name
+                        shutil.copyfile(variant, staged_variant)
+                        staged_variant.chmod(0o644)
+                        container_variant = (
+                            Path("/opt/bioconda-build-variants")
+                            / variant_subdir.name
+                            / name
                         )
+                        build_args_list.append(
+                            f"--variant-config {quote(container_variant.as_posix())}"
+                        )
+
+                local_variant: Path = recipe_dir / "variants.yaml"
+                if local_variant.exists():
+                    container_variant = Path(self.container_recipe) / "variants.yaml"
+                    build_args_list.append(
+                        f"--variant-config {quote(container_variant.as_posix())}"
+                    )
 
                 self.rattler_build_args = " ".join(build_args_list)
                 self.conda_build_args = ""
@@ -662,6 +671,9 @@ class RecipeBuilder:
             env_list.append("-e")
             env_list.append(f"{k}={v}")
 
+        # The image entrypoint starts as root and creates the build user with
+        # this uid, so files written to the mounted staging dir are owned by
+        # the host user without any chown (which cannot change the group).
         env_list.append("-e")
         env_list.append("{}={}".format("HOST_USER_ID", self.user_info["uid"]))
 
@@ -683,6 +695,8 @@ class RecipeBuilder:
             "-v",
             f"{recipe_dir}:{self.container_recipe}",
         ]
+        if variant_dir is not None:
+            cmd += ["-v", f"{variant_dir}:/opt/bioconda-build-variants:ro"]
         # Persist caches across the containers of one build run. Containers
         # are ephemeral (--rm); without this, every recipe re-downloads
         # repodata and its build/host env packages. conda's package cache is

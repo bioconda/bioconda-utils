@@ -25,6 +25,7 @@ from bioconda_utils._types import (
     docker_platform_tag_suffix,
     package_subdir_to_container_platform,
 )
+from bioconda_utils.build_string import parse_standard_build_string
 from bioconda_utils.conda import repodata
 from bioconda_utils.containers.container_manifests import (
     resolve_registry_creds,
@@ -38,7 +39,22 @@ from bioconda_utils.containers.upload import (
 
 logger = logging.getLogger(__name__)
 
-IMAGE_RE = re.compile(r"(.+)(?::|%3A|---)(.+)\.tar\.gz$")
+# GitHub Actions rejects colons in archive filenames. Older artifacts may
+# contain a literal or URL-encoded colon instead of the GitHub-safe separator.
+_IMAGE_TAG_SEPARATOR = "---"
+IMAGE_RE = re.compile(rf"(.+)(?::|%3A|{_IMAGE_TAG_SEPARATOR})(.+)\.tar\.gz$")
+
+
+def image_archive_filename(ref: str) -> str:
+    """Encode a tagged local image for the merged-PR artifact reader.
+
+    Drop the registry and namespace because the upload job supplies its own
+    destination. Keep the platform suffix until the reader inspects the image.
+    """
+    name, tag = ref.rsplit("/", 1)[-1].split(":", 1)
+    return f"{name}{_IMAGE_TAG_SEPARATOR}{tag}.tar.gz"
+
+
 # GitHub Actions artifact names are external workflow labels derived from, but
 # not identical to, conda package subdirs. Most package subdirs use
 # f"{platform}-packages"; these exceptions keep compatibility with historical
@@ -145,6 +161,12 @@ def _canonical_image_ref(
     suffix = docker_platform_tag_suffix(target_platform)
     if suffix and tag.endswith(f"-{suffix}"):
         tag = tag[: -(len(suffix) + 1)]
+    _, separator, build_string = tag.partition("--")
+    if not separator:
+        raise ValueError(
+            f"Cannot determine the build string from mulled image ref {img}: {tag}"
+        )
+    parse_standard_build_string(build_string)
     if label:
         tag = f"{tag}-{label}"
     return f"quay.io/{mulled_upload_target}/{name}:{tag}"

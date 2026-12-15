@@ -16,7 +16,7 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from bioconda_utils import cli
-from bioconda_utils._types import CONDA, Config, RecipePath
+from bioconda_utils._types import CONDA, Config, PkgBuildRef, RecipePath
 from bioconda_utils.containers.artifacts import UploadResult
 from bioconda_utils.containers.pkg_test import CREATE_ENV_IMAGE
 from bioconda_utils.githandler import GitRange
@@ -76,6 +76,7 @@ def test_all_commands_render_help():
         "handle-merged-pr",
         "lint",
         "list-build-failures",
+        "repair-containers",
         "update-pinning",
     }
     for command_name in root.commands:
@@ -100,7 +101,8 @@ def test_diagnostics(monkeypatch, tmp_path):
         (),
         {
             "subdir": "linux-64",
-            "croot": tmp_path / "conda-bld",
+            # conda-build sets croot to a string, so the double does too.
+            "croot": str(tmp_path / "conda-bld"),
             "exclusive_config_files": [first, second],
         },
     )()
@@ -138,13 +140,18 @@ def test_build_uses_normalized_option_names():
     assert "--cache" in option_names
     assert "--container-cache" not in option_names
     assert "--test-only" in option_names
-    assert "--mulled-build-and-test" in option_names
+    assert "--mulled-build-and-test" not in option_names
+    assert "--presolved-mulled-build-and-test" not in option_names
+    assert "--no-presolved-mulled-build-and-test" not in option_names
     assert "--build-script-template" in option_names
     assert "--package-dir" in option_names
     assert "--skiplist-leaves" in option_names
     assert "--mulled-test" not in option_names
-    assert "--presolved-mulled-build-and-test" in option_names
-    assert "--no-presolved-mulled-build-and-test" in option_names
+    assert {
+        "--container-build",
+        "--container-test",
+        "--container-export",
+    } <= option_names
     assert "--presolved-mulled-test" not in option_names
     assert "--no-presolved-mulled-test" not in option_names
     assert "--container-upload-target" in option_names
@@ -724,8 +731,8 @@ def test_duplicates_with_remove_does_not_print_table(monkeypatch, tmp_path):
     config = tmp_path / "config.yml"
     config.write_text("channels:\n  - bioconda\n  - conda-forge\n")
     monkeypatch.setattr(
-        "bioconda_utils.conda.repodata.RepoData.get_package_data",
-        lambda _self, _fields, _chan: [("pkg", "1.0", "0")],
+        "bioconda_utils.conda.repodata.RepoData.get_package_refs",
+        lambda _self, _query: [PkgBuildRef("pkg", "1.0", "0")],
     )
     monkeypatch.setattr(
         "bioconda_utils.support.subproc.run",
@@ -750,8 +757,8 @@ def test_duplicates_url_without_strict_flags_prints_name_url(monkeypatch, tmp_pa
     config = tmp_path / "config.yml"
     config.write_text("channels:\n  - bioconda\n  - conda-forge\n")
     monkeypatch.setattr(
-        "bioconda_utils.conda.repodata.RepoData.get_package_data",
-        lambda _self, _fields, _chan: [("pkg",)],
+        "bioconda_utils.conda.repodata.RepoData.get_package_names",
+        lambda _self, _query: ["pkg"],
     )
     result = runner.invoke(
         cli.app,
@@ -767,8 +774,8 @@ def test_duplicates_url_with_strict_version_prints_version_url(monkeypatch, tmp_
     config = tmp_path / "config.yml"
     config.write_text("channels:\n  - bioconda\n  - conda-forge\n")
     monkeypatch.setattr(
-        "bioconda_utils.conda.repodata.RepoData.get_package_data",
-        lambda _self, _fields, _chan: [("pkg", "1.0")],
+        "bioconda_utils.conda.repodata.RepoData.get_package_refs",
+        lambda _self, _query: [PkgBuildRef("pkg", "1.0", "0")],
     )
     result = runner.invoke(
         cli.app,
@@ -802,7 +809,7 @@ def test_build_parses_typed_platform_option():
     )
 
     assert context.params["docker"] is True
-    assert context.params["packages"] == ("one", "two")
+    assert tuple(context.params["packages"]) == ("one", "two")
     assert context.params["platform"] == cli.PackageSubdir.LINUX_AARCH64
     assert context.params["n_workers"] == 1
     assert context.params["recipe_folder"] == Path("recipes")
@@ -861,7 +868,7 @@ def test_create_mulled_manifests_parses_conda_platform_option():
         "create-mulled-manifests",
         ["--platform", "linux-aarch64", "--platform", "linux-64"],
     )
-    assert context.params["platform"] == (
+    assert tuple(context.params["platform"]) == (
         cli.PackageSubdir.LINUX_AARCH64,
         cli.PackageSubdir.LINUX_64,
     )
@@ -890,7 +897,7 @@ def test_annotate_build_failures_parses_conda_platform_option():
         "annotate-build-failures",
         ["recipes/samtools", "--platform", "linux-aarch64", "--platform", "osx-64"],
     )
-    assert context.params["platform"] == (
+    assert tuple(context.params["platform"]) == (
         cli.PackageSubdir.LINUX_AARCH64,
         cli.PackageSubdir.OSX_64,
     )
@@ -1119,3 +1126,17 @@ def test_shared_cache_rejects_old_pickle_files(tmp_path):
     with pytest.raises(typer.BadParameter, match="must be a directory"):
         cli._configure_caches(old, False)
     assert old.read_bytes() == b"old snapshot"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--container-build"],
+        ["--container-export", "images"],
+        ["--container-upload-target", "biocontainers"],
+    ],
+)
+def test_container_test_rejects_image_outputs(options):
+    result = runner.invoke(cli.app, ["build", "--container-test", *options])
+    assert result.exit_code == 2
+    assert "cannot be combined" in click.unstyle(result.output)

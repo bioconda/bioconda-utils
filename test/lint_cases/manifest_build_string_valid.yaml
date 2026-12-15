@@ -1,0 +1,18 @@
+recipes:
+  one:
+    package:
+      name: one
+      version: 0.1
+    build:
+      number: 0
+      string: py310h1234567_0
+    extra:
+      skip-lints:
+        - missing_home
+        - missing_license
+        - missing_summary
+        - missing_run_exports
+        - missing_tests
+        - no_tests
+        - gpl_requires_license_distributed
+        - should_be_noarch_generic

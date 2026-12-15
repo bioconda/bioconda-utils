@@ -13,7 +13,7 @@ from collections.abc import Set as AbstractSet
 from conda_build.metadata import MetaData, trim_build_only_deps
 
 from ._types import PkgBuildRef
-from .conda.repodata import RepoData
+from .conda.repodata import PackageQuery, RepoData
 from .recipe import Recipe, RecipeError
 
 logger = logging.getLogger(__name__)  # pylint: disable=invalid-name
@@ -52,13 +52,10 @@ def will_build_variant(meta: MetaData) -> bool:
       True if all extant build numbers are smaller than the one indicated
       by the variant MetaData.
     """
-    build_numbers = RepoData().get_package_data(
-        "build_number",
-        name=meta.name(),
-        version=meta.version(),
-        native=True,
+    build_numbers = RepoData().get_build_numbers(
+        PackageQuery(names=(meta.name(),), versions=(meta.version(),), native=True)
     )
-    current_num = int(meta.build_number())
+    current_num = meta.build_number()
     res = all(num < current_num for num in build_numbers)
     if res:
         logger.debug(
@@ -90,12 +87,13 @@ _legacy_build_string_prefixes = re.compile(
 # TODO: clean this mess up
 def _have_partially_matching_build_id(meta: MetaData) -> bool:
     # Stupid legacy special handling:
-    res = RepoData().get_package_data(
-        "build",
-        name=meta.name(),
-        version=meta.version(),
-        build_number=meta.build_number(),
-        native=True,
+    res = RepoData().get_build_strings(
+        PackageQuery(
+            names=(meta.name(),),
+            versions=(meta.version(),),
+            build_numbers=(meta.build_number(),),
+            native=True,
+        )
     )
     is_noarch = bool(meta.noarch)
     current_build_id = meta.build_id()
@@ -201,11 +199,13 @@ def have_variant(meta: MetaData) -> bool:
     Returns:
       True if the variant's build string exists already in the repodata
     """
-    res = RepoData().get_package_data(
-        name=meta.name(),
-        version=meta.version(),
-        build=meta.build_id(),
-        native=True,
+    res = RepoData().has_package(
+        PackageQuery(
+            names=(meta.name(),),
+            versions=(meta.version(),),
+            builds=(meta.build_id(),),
+            native=True,
+        )
     )
     if res:
         logger.debug(
@@ -229,11 +229,13 @@ def have_noarch_python_build_number(meta: MetaData) -> bool:
     """
     if meta.get_value("build/noarch") != "python":
         return False
-    res = RepoData().get_package_data(
-        name=meta.name(),
-        version=meta.version(),
-        build_number=meta.build_number(),
-        platform=["noarch"],
+    res = RepoData().has_package(
+        PackageQuery(
+            names=(meta.name(),),
+            versions=(meta.version(),),
+            build_numbers=(meta.build_number(),),
+            subdirs=("noarch",),
+        )
     )
     if res:
         logger.debug(
@@ -258,13 +260,13 @@ def will_build_only_missing(metas: list[MetaData]) -> bool:
     existing_builds: set[PkgBuildRef] = set()
     for name, version, build_number in builds:
         existing_builds.update(
-            PkgBuildRef(name=n, version=v, build_string=b)
-            for n, v, b in RepoData().get_package_data(
-                ["name", "version", "build"],
-                name=name,
-                version=version,
-                build_number=build_number,
-                native=True,
+            RepoData().get_package_refs(
+                PackageQuery(
+                    names=(name,),
+                    versions=(version,),
+                    build_numbers=(build_number,),
+                    native=True,
+                )
             )
         )
     new_builds = {

@@ -3,12 +3,17 @@ from typing import Any
 
 import rattler_build as rb
 
-from .._types import RecipePath
+from .._types import PkgBuildRef, RecipePath
+from ..build_string import validate_manifest_outputs
 from .rattler_build_bridge import render_rattler_recipe
 
 
 def get_package_paths(
-    recipe: RecipePath, rattler_output_dir: Path, global_variants: rb.VariantConfig
+    recipe: RecipePath,
+    rattler_output_dir: Path,
+    global_variants: rb.VariantConfig,
+    *,
+    validate_manifests: bool = False,
 ) -> list[Path]:
     """
     Predict the output package file paths for a rendered recipe.
@@ -25,6 +30,7 @@ def get_package_paths(
         ValueError: If a rendered variant does not contain a target platform.
     """
     result: list[Path] = []
+    outputs: list[tuple[str, PkgBuildRef]] = []
     # get rendered recipe
     variants: list[rb.RenderedVariant] = render_rattler_recipe(
         recipe.path, global_variants
@@ -41,6 +47,9 @@ def get_package_paths(
                 f"Couldn't find target platform for a variant of recipe: {recipe}"
             )
 
+        if validate_manifests:
+            outputs.append((target_platform, PkgBuildRef(name, version, build_str)))
+
         # predict package file names
         # can it also be tar.gz?
         ext: str = "conda"
@@ -54,4 +63,6 @@ def get_package_paths(
             target_dir = rattler_output_dir / target_platform
         result.append(target_dir / file_name)
 
+    if validate_manifests:
+        validate_manifest_outputs(outputs)
     return result

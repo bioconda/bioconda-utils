@@ -70,12 +70,13 @@ RUN . /opt/conda/etc/profile.d/conda.sh && conda activate base && \
 
 FROM requirements AS runtime
 RUN . /opt/conda/etc/profile.d/conda.sh && conda activate base && \
-    # Make sure we get the (working) conda we want before installing the rest.
+    # Upgrade Conda and Python together so the runtime solve starts on the target Python.
     sed -nE \
-    '/^conda([><!=~ ].+)?$/p' \
+    '/^(conda|python)([><!=~ ].+)?$/p' \
     /opt/bioconda-utils/bioconda_utils-requirements.txt \
     | xargs -r conda install --yes && \
-    conda install --yes --file /opt/bioconda-utils/bioconda_utils-requirements.txt && \
+    # Use Rattler for the remaining runtime dependencies to avoid slow libmamba retries.
+    conda install --yes --solver rattler --file /opt/bioconda-utils/bioconda_utils-requirements.txt && \
     conda clean --yes --index --tarballs && \
     # Find files that are not already in group "lucky" and change their group and mode.
     find /opt/conda \

@@ -22,8 +22,8 @@ jobs:
           activate-environment: true
       - name: Check generated requirements
         run: pixi run python scripts/generate-requirements-txt.py --check
-      - name: ty check
-        run: ty check .
+      - name: Type checks
+        run: ty check . && pyrefly check
       - name: shellcheck
         run: pixi run just shellcheck
   test-linux:

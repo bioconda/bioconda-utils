@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import shlex
 import subprocess as sp
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ from bioconda_utils.containers import docker_utils, pkg_test, upload
 from bioconda_utils.containers.artifacts import UploadResult
 from bioconda_utils.support.subproc import run
 
-SAMTOOLS_1_3_0 = PkgBuildRef(name="samtools", version="1.3", build_string="0")
+SAMTOOLS_1_3_0 = PkgBuildRef(name="samtools", version="1.3", build_string="h1234567_0")
 BIOCONTAINERS = _types.QuayUploadTarget("biocontainers")
 
 
@@ -106,7 +107,8 @@ def test_publish_built_packages_preserves_channel_subdirs(tmp_path):
         check=True,
     )
 
-    assert (staging / "linux-aarch64" / arm_package.name).read_bytes() == b"arm"
+    published_arm_package = staging / "linux-aarch64" / arm_package.name
+    assert published_arm_package.read_bytes() == b"arm"
     assert (staging / "noarch" / noarch_package.name).read_bytes() == b"noarch"
     assert not (staging / "linux-aarch64" / nested_package.name).exists()
     assert not (staging / "osx-arm64").exists()
@@ -121,21 +123,6 @@ def test_recipe_builder_legacy_arch_uses_target_platform():
         == PackageSubdir.LINUX_AARCH64
     )
     assert docker_utils.RecipeBuilder._output_subdir(builder, noarch=True) == "noarch"
-
-
-def test_publish_built_packages_uses_host_uid_and_gid():
-    builder = Mock(
-        container_staging="/opt/host-conda-bld",
-        user_info={"uid": 123, "gid": 456},
-    )
-    script = docker_utils.PUBLISH_BUILT_PACKAGES_TEMPLATE.format_map(
-        {
-            "self": builder,
-            "local_channel_subdirs": docker_utils.LOCAL_CHANNEL_SUBDIR_ARGS,
-        }
-    )
-
-    assert 'chown 123:456 "${destination}"' in script
 
 
 def test_docker_platform_tag_suffix_matches_mulled_build_convention(monkeypatch):
@@ -266,25 +253,79 @@ def test_test_package_passes_target_platform(monkeypatch, tmp_path):
     package.write_bytes(b"")
 
     commands = []
+
+    def record_run(cmd, **_kwargs):
+        commands.append(cmd)
+        return sp.CompletedProcess(cmd, 0)
+
     monkeypatch.setattr("conda_index.index.update_index", lambda _path: None)
     monkeypatch.setattr(pkg_test, "get_test_command", lambda _path: "true")
     monkeypatch.setattr(os.path, "exists", lambda path: True)
-    monkeypatch.setattr(
-        pkg_test,
-        "run",
-        lambda cmd, **_kwargs: commands.append(cmd),
-    )
+    monkeypatch.setattr(pkg_test, "run", record_run)
 
     pkg_test.build_and_test_mulled_image(
         package,
         target_platform=ContainerPlatform.LINUX_ARM64,
+        base_image="quay.io/bioconda/base-glibc-busybox-bash:3.1",
     )
 
-    assert commands
-    cmd = commands[0]
+    cmd = next(cmd for cmd in commands if cmd[0] == "mulled-build")
     assert cmd[0:2] == ["mulled-build", "build-and-test"]
     assert "--target-platform" in cmd
     assert cmd[cmd.index("--target-platform") + 1] == ContainerPlatform.LINUX_ARM64
+
+
+def test_test_package_prepulls_helper_images(monkeypatch, tmp_path):
+    package = tmp_path / "conda-bld" / PackageSubdir.LINUX_64 / "samtools-1.3-0.tar.bz2"
+    package.parent.mkdir(parents=True)
+    package.write_bytes(b"")
+
+    commands = []
+
+    def record_run(cmd, **_kwargs):
+        commands.append(cmd)
+        return sp.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("conda_index.index.update_index", lambda _path: None)
+    monkeypatch.setattr(pkg_test, "get_test_command", lambda _path: "true")
+    monkeypatch.setattr(os.path, "exists", lambda path: True)
+    monkeypatch.setattr(pkg_test, "run", record_run)
+
+    pkg_test.build_and_test_mulled_image(
+        package,
+        target_platform=ContainerPlatform.LINUX_ARM64,
+        base_image="quay.io/bioconda/base-glibc-busybox-bash:3.1",
+    )
+
+    pulls = [cmd for cmd in commands if cmd[:2] == ["docker", "pull"]]
+    assert {cmd[cmd.index("--platform") + 1] for cmd in pulls} == {
+        ContainerPlatform.LINUX_ARM64
+    }
+    refs = {cmd[-1] for cmd in pulls}
+    assert "quay.io/bioconda/base-glibc-busybox-bash:3.1" in refs
+    assert any("create-env" in ref for ref in refs)
+
+
+@pytest.mark.parametrize(
+    "configured,expected",
+    [(None, "1.44"), ("1.50", "1.50")],
+)
+def test_involucro_wrapper_sets_docker_api_version(
+    monkeypatch, tmp_path, configured, expected
+):
+    fake_involucro = tmp_path / "involucro"
+    fake_involucro.write_text("#!/bin/sh\nprintf '%s\\n' \"$DOCKER_API_VERSION\"\n")
+    fake_involucro.chmod(0o755)
+
+    if configured is None:
+        monkeypatch.delenv("DOCKER_API_VERSION", raising=False)
+    else:
+        monkeypatch.setenv("DOCKER_API_VERSION", configured)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    wrapper = Path(__file__).parents[1] / "bioconda_utils" / "involucro"
+    result = sp.run([str(wrapper)], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == expected
 
 
 def test_recipe_builder_build_image_passes_target_platform(monkeypatch, tmp_path):
@@ -529,7 +570,9 @@ def test_ensure_build_image_fails_when_image_cannot_be_pulled(monkeypatch):
         )
 
 
-def _rattler_run_command(monkeypatch, tmp_path, container_cache):
+def _rattler_run_command(
+    monkeypatch, tmp_path, container_cache, global_variants=None, recipe_dir=None
+):
     """Run build_recipe for a rattler recipe with a stubbed docker client."""
     commands = []
     builder = docker_utils.RecipeBuilder.__new__(docker_utils.RecipeBuilder)
@@ -539,7 +582,7 @@ def _rattler_run_command(monkeypatch, tmp_path, container_cache):
     builder.container_staging = "/opt/host-conda-bld"
     builder.container_recipe = "/opt/recipe"
     builder.pkg_dir = tmp_path
-    builder.user_info = {"uid": 1000}
+    builder.user_info = {"uid": 1000, "gid": 1000}
     builder.target_platform = None
     builder.rattler_build_script_template = docker_utils.RATTLER_BUILD_SCRIPT_TEMPLATE
     builder.build_image = False
@@ -550,7 +593,7 @@ def _rattler_run_command(monkeypatch, tmp_path, container_cache):
     monkeypatch.setattr(
         docker_utils,
         "get_rattler_build_global_variants_paths",
-        list,
+        lambda: global_variants or [],
     )
     monkeypatch.setattr(
         docker_utils,
@@ -559,7 +602,7 @@ def _rattler_run_command(monkeypatch, tmp_path, container_cache):
     )
 
     builder.build_recipe(
-        tmp_path,
+        recipe_dir or tmp_path,
         build_args="",
         rattler_args="",
         env={},
@@ -567,6 +610,65 @@ def _rattler_run_command(monkeypatch, tmp_path, container_cache):
         live_logs=False,
     )
     return commands[0]
+
+
+@pytest.mark.parametrize("has_local_variant", [False, True])
+def test_rattler_variant_configs_use_container_paths(
+    monkeypatch, tmp_path, has_local_variant
+):
+    recipe = tmp_path / "recipe with spaces"
+    recipe.mkdir()
+    if has_local_variant:
+        (recipe / "variants.yaml").write_text("python: ['3.12']\n")
+    configs = [tmp_path / "first", tmp_path / "second"]
+    for i, directory in enumerate(configs):
+        directory.mkdir()
+        (directory / "variants.yaml").write_text(f"value: [{i}]\n")
+    global_variants = [
+        configs[0] / "variants.yaml",
+        tmp_path / "missing.yaml",
+        configs[1] / "variants.yaml",
+    ]
+
+    previous_umask = os.umask(0o077)
+    try:
+        cmd = _rattler_run_command(
+            monkeypatch, tmp_path, tmp_path / "cache", global_variants, recipe
+        )
+    finally:
+        os.umask(previous_umask)
+    mounts = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-v"]
+    script_mount = next(
+        mount for mount in mounts if mount.endswith(":/opt/build_script.bash")
+    )
+    script = Path(script_mount.split(":", 1)[0]).read_text()
+    command = next(
+        line for line in script.splitlines() if line.startswith("rattler-build build ")
+    )
+    args = shlex.split(command)
+    variants = [args[i + 1] for i, arg in enumerate(args) if arg == "--variant-config"]
+
+    assert variants == [
+        "/opt/bioconda-build-variants/variant_0/conda_build_config.yaml",
+        "/opt/bioconda-build-variants/variant_2/conda_build_config.yaml",
+        *(["/opt/recipe/variants.yaml"] if has_local_variant else []),
+    ]
+    variant_mount = next(
+        mount for mount in mounts if mount.endswith(":/opt/bioconda-build-variants:ro")
+    )
+    staged = Path(variant_mount.split(":", 1)[0])
+    assert (staged / "variant_0/conda_build_config.yaml").read_text() == "value: [0]\n"
+    assert (staged / "variant_2/conda_build_config.yaml").read_text() == "value: [1]\n"
+    assert staged.stat().st_mode & 0o777 == 0o755
+    assert (staged / "variant_0").stat().st_mode & 0o777 == 0o755
+    assert (staged / "variant_2").stat().st_mode & 0o777 == 0o755
+    assert (
+        staged / "variant_0/conda_build_config.yaml"
+    ).stat().st_mode & 0o777 == 0o644
+    assert (
+        staged / "variant_2/conda_build_config.yaml"
+    ).stat().st_mode & 0o777 == 0o644
+    assert f"{recipe}:/opt/recipe" in mounts
 
 
 def test_container_cache_mounts_conda_and_rattler_subdirs(monkeypatch, tmp_path):
@@ -612,6 +714,12 @@ def test_container_cache_uses_shared_root(monkeypatch, tmp_path, explicit_cache)
     assert f"{root / 'containers/rattler'}:/opt/rattler/cache" in cmd
 
 
+def test_mulled_upload_rejects_nonstandard_build_string():
+    image = PkgBuildRef(name="sra-tools", version="3.4.1", build_string="2_linux_64")
+    with pytest.raises(ValueError, match="Unsupported build string"):
+        upload.mulled_upload(image, BIOCONTAINERS, ContainerPlatform.LINUX_AMD64)
+
+
 def test_mulled_upload_passes_target_platform(monkeypatch):
     commands = []
     monkeypatch.setenv("QUAY_LOGIN", "user:token")
@@ -647,7 +755,7 @@ def test_mulled_upload_passes_target_platform(monkeypatch):
         SAMTOOLS_1_3_0, BIOCONTAINERS, ContainerPlatform.LINUX_ARM64
     )
 
-    ref = "quay.io/biocontainers/samtools:1.3--0-arm64"
+    ref = "quay.io/biocontainers/samtools:1.3--h1234567_0-arm64"
     assert any(ref in arg for arg in commands[1])
     assert record.platform_ref == ref
     assert record.digest == "sha256:" + "a" * 64
@@ -678,7 +786,9 @@ def test_mulled_upload_stages_amd64_under_suffixed_tag(monkeypatch):
 
     upload.mulled_upload(SAMTOOLS_1_3_0, BIOCONTAINERS, ContainerPlatform.LINUX_AMD64)
 
-    assert "quay.io/biocontainers/samtools:1.3--0-amd64" in " ".join(commands[1])
+    assert "quay.io/biocontainers/samtools:1.3--h1234567_0-amd64" in " ".join(
+        commands[1]
+    )
 
 
 def test_mulled_upload_rejects_wrong_source_platform(monkeypatch):
@@ -729,13 +839,16 @@ def test_upload_mulled_image_source_records_destination_digest(monkeypatch):
 
     record = upload.upload_mulled_image_source(
         "docker-archive:/tmp/samtools.tar.gz",
-        "quay.io/biocontainers/samtools:1.3--0",
+        "quay.io/biocontainers/samtools:1.3--h1234567_0",
         ContainerPlatform.LINUX_ARM64,
     )
 
     assert commands[1][0:4] == ["skopeo", "--command-timeout", "600s", "copy"]
     assert commands[2][0:4] == ["skopeo", "inspect", "--format", "{{.Digest}}"]
-    assert commands[2][-1] == "docker://quay.io/biocontainers/samtools:1.3--0-arm64"
+    assert (
+        commands[2][-1]
+        == "docker://quay.io/biocontainers/samtools:1.3--h1234567_0-arm64"
+    )
     assert record.digest == "sha256:" + "d" * 64
 
 
@@ -746,7 +859,7 @@ def test_upload_mulled_image_source_requires_registry_auth_by_default(monkeypatc
     with pytest.raises(ValueError, match="--use-existing-auth"):
         upload.upload_mulled_image_source(
             "docker-archive:/tmp/samtools.tar.gz",
-            "quay.io/biocontainers/samtools:1.3--0",
+            "quay.io/biocontainers/samtools:1.3--h1234567_0",
             ContainerPlatform.LINUX_ARM64,
         )
 
@@ -775,7 +888,7 @@ def test_upload_mulled_image_source_can_use_ambient_registry_auth(monkeypatch):
 
     upload.upload_mulled_image_source(
         "docker-archive:/tmp/samtools.tar.gz",
-        "quay.io/biocontainers/samtools:1.3--0",
+        "quay.io/biocontainers/samtools:1.3--h1234567_0",
         ContainerPlatform.LINUX_ARM64,
         use_existing_auth=True,
     )
@@ -801,8 +914,8 @@ def test_purge_image_removes_biocontainers_local_image(monkeypatch):
     docker_utils.purgeImage(SAMTOOLS_1_3_0, ContainerPlatform.LINUX_AMD64)
 
     assert commands == [
-        ["docker", "rmi", "quay.io/biocontainers/samtools:1.3--0-arm64"],
-        ["docker", "rmi", "quay.io/biocontainers/samtools:1.3--0"],
+        ["docker", "rmi", "quay.io/biocontainers/samtools:1.3--h1234567_0-arm64"],
+        ["docker", "rmi", "quay.io/biocontainers/samtools:1.3--h1234567_0"],
     ]
 
 
@@ -839,7 +952,7 @@ def test_mulled_upload_sources_local_image_from_biocontainers(monkeypatch):
         ContainerPlatform.LINUX_AMD64,
     )
 
-    assert sources == ["docker-daemon:quay.io/biocontainers/samtools:1.3--0"]
+    assert sources == ["docker-daemon:quay.io/biocontainers/samtools:1.3--h1234567_0"]
 
 
 def test_utils_run_logs_and_redacts_secrets(caplog):
@@ -868,35 +981,47 @@ def test_utils_run_rejects_removed_redacted_secrets_kwarg():
         run(["echo", "hello"], redacted_secrets=["s3cret"])
 
 
-@pytest.mark.parametrize("target", [None, "linux-64", "linux-aarch64", "osx-arm64"])
-def test_rattler_config_selectors_preserve_target_without_native_warnings(
-    tmp_path, caplog, target
-):
-    from conda_build.config import Config
-
-    from bioconda_utils.rattler.rattler_build_bridge import _filter_config
-
-    config_path = tmp_path / "variants.yaml"
-    config_path.write_text(
-        "architecture:\n"
-        "  - amd64  # [linux64]\n"
-        "  - arm64  # [linux and aarch64]\n"
-        "  - mac_arm64  # [osx and arm64]\n"
+def test_utils_run_redacts_secret_split_by_ansi(caplog):
+    token = "bi-0123456789abcdef0123456789abcdef"
+    colored_token = (
+        f"\x1b[32m{token[:3]}\x1b[0m"
+        f"\x1b[93m{token[3:20]}\x1b[0m"
+        f"\x1b[1m{token[20:]}\x1b[0m"
     )
-    native = RepoData.native_subdir()
-    resolved_target = target or native
-    with caplog.at_level(logging.WARNING):
-        filtered = _filter_config(config_path, target)
-    expected = {
-        "linux-64": "amd64",
-        "linux-aarch64": "arm64",
-        "osx-arm64": "mac_arm64",
-    }.get(resolved_target)
-    if expected:
-        assert [line.strip() for line in filtered.splitlines() if line.strip()] == [
-            "architecture:",
-            f"- {expected}",
-        ]
-    if resolved_target == Config().subdir:
-        assert "Setting build platform" not in caplog.text
-        assert "Setting build arch" not in caplog.text
+    script = f"print('anaconda --verbose -t {colored_token} upload pkg')"
+
+    with caplog.at_level(logging.INFO):
+        run([sys.executable, "-c", script], secrets=[token], live=True)
+
+    assert token not in caplog.text
+    assert "\x1b" not in caplog.text
+    assert "anaconda --verbose -t <hidden> upload pkg" in caplog.text
+
+
+@pytest.mark.parametrize("explicit_token", [None, "explicit-test-token"])
+def test_anaconda_upload_passes_token_in_plain_child_environment(
+    monkeypatch, tmp_path, explicit_token
+):
+    package = tmp_path / "example-1.0-0.conda"
+    package.write_bytes(b"")
+    monkeypatch.setenv("ANACONDA_TOKEN", "ci-test-token")
+    monkeypatch.setenv("BINSTAR_API_TOKEN", "inherited-test-token")
+    monkeypatch.setenv("ANACONDA_API_TOKEN", "another-test-token")
+    upload_run = Mock()
+    monkeypatch.setattr(upload, "run", upload_run)
+
+    assert upload.anaconda_upload(package, token=explicit_token, label="test")
+
+    token = explicit_token or "ci-test-token"
+    upload_run.assert_called_once_with(
+        ["anaconda", "upload", str(package), "--label", "test"],
+        env={
+            **os.environ,
+            "BINSTAR_API_TOKEN": token,
+            "NO_COLOR": "1",
+            "TTY_COMPATIBLE": "0",
+        },
+        secrets=[token],
+        stdin=sp.DEVNULL,
+    )
+    assert os.environ["BINSTAR_API_TOKEN"] == "inherited-test-token"

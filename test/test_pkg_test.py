@@ -2,8 +2,10 @@ import subprocess as sp
 import sys
 from pathlib import Path
 from textwrap import dedent
+from types import SimpleNamespace
 
 import pytest
+from conda_package_streaming import package_streaming
 from helpers import Recipes, ensure_missing, get_rattler_params
 
 from bioconda_utils import build
@@ -47,13 +49,13 @@ one:
 """)
 
 
-# Skip mulled_build_and_test on default since these tests call mulled-build directly.
+# Disable container tests by default since these tests call mulled-build directly.
 @pytest.fixture
 def build_pkg(request):
     """Build test packages and remove every registered output afterward."""
     registered_packages = set()
 
-    def _build_pkg(recipe, mulled_build_and_test=False, docker_builder=None):
+    def _build_pkg(recipe, container_test=False, docker_builder=None):
         r = Recipes(recipe, from_string=True)
         r.write_recipes()
         recipe_dir = r.recipe_dirs["one"]
@@ -77,7 +79,7 @@ def build_pkg(request):
             rattler_output_dir=rattler_output_dir,
             force=True,
             pkg_paths=pkg_paths,
-            mulled_build_and_test=mulled_build_and_test,
+            container_test=container_test,
             docker_builder=docker_builder,
         )
         return built_packages
@@ -122,12 +124,48 @@ def test_pkg_test_custom_base_image(build_pkg):
 
 
 @pytest.mark.skipif(SKIP_OSX, reason="skipping on osx")
-def test_pkg_test_temporary_container(build_pkg):
+def test_pkg_test_presolved_container(build_pkg):
     """
-    Running a test in a temporary container with pre-solved spec.
+    Running a test in a container with a pre-solved spec.
     """
     built_packages = build_pkg(RECIPE_ONE)
     for pkg in built_packages:
-        res = pkg_test.test_package_in_temporary_container(pkg)
+        res = pkg_test.run_presolved_container_test(pkg)
         assert res is not None
         assert res.returncode == 0
+
+
+def test_get_test_command_extracts_rattler_recipe_metadata(monkeypatch, tmp_path):
+    recipe = dedent("""
+        recipe:
+            schema_version: 1
+            package:
+                name: example
+                version: 1
+            requirements:
+                run:
+                    - python
+            tests:
+                - script: echo hello
+                - python:
+                    imports:
+                        - example
+        """)
+    member = SimpleNamespace(name="info/recipe/rendered_recipe.yaml")
+
+    class Archive:
+        def extract(self, member, destination):
+            recipe_path = Path(destination) / member.name
+            recipe_path.parent.mkdir(parents=True, exist_ok=True)
+            recipe_path.write_text(recipe)
+
+    monkeypatch.setattr(
+        package_streaming,
+        "stream_conda_info",
+        lambda _path: [(Archive(), member)],
+    )
+
+    command = pkg_test.get_test_command(tmp_path / "example.conda")
+
+    assert "echo hello" in command
+    assert "import example" in command

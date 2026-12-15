@@ -49,6 +49,8 @@ def get_package_paths(
     rattler_output_dir: Path | None = None,
     global_variants: rb.VariantConfig | None = None,
     target_platform: ContainerPlatform | None = None,
+    *,
+    validate_manifests: bool = False,
 ) -> list[Path]:
     """
     Predict the output package file paths for a rendered recipe.
@@ -65,6 +67,7 @@ def get_package_paths(
         rattler_output_dir: Rattler output directory; required for rattler recipes.
         global_variants: Rattler variant configuration; required for rattler recipes.
         target_platform: Optional target platform used for conda path resolution.
+        validate_manifests: Check for ambiguous multi-arch tags across all rendered outputs.
 
     Returns:
         A list of expected package output paths.
@@ -76,11 +79,19 @@ def get_package_paths(
                     f"Both rattler_output_dir and global_variants must be set when calling get_package_paths on a rattler-recipe: {recipe}"
                 )
             return rattler_get_package_paths(
-                recipe, rattler_output_dir, global_variants
+                recipe,
+                rattler_output_dir,
+                global_variants,
+                validate_manifests=validate_manifests,
             )
         case BuildSystem.CONDA:
             return conda_get_package_paths(
-                recipe.path, check_channels, force, finalize, target_platform
+                recipe.path,
+                check_channels,
+                force,
+                finalize,
+                target_platform,
+                validate_manifests=validate_manifests,
             )
 
 

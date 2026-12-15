@@ -8,7 +8,6 @@ import subprocess as sp
 import sys
 import tempfile
 import uuid
-from collections import namedtuple
 from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
@@ -27,12 +26,14 @@ from bioconda_utils._types import (
     Channel,
     Config,
     ContainerPlatform,
+    PackageRecord,
     PackageSubdir,
     RecipePath,
+    Subdir,
 )
 from bioconda_utils.conda import conda_build_bridge
 from bioconda_utils.conda import recipes as conda_recipes
-from bioconda_utils.conda.repodata import RepoData
+from bioconda_utils.conda.repodata import PackageQuery, RepoData
 from bioconda_utils.config import load_config, normalize_config, validate_config
 from bioconda_utils.containers import docker_utils, pkg_test, upload
 from bioconda_utils.skiplist import Skiplist
@@ -153,11 +154,11 @@ def single_build(request, recipes_fixture, config_fixture):
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
         )
-        mulled_build_and_test = True
+        container_test = True
         logger.error("DONE")
     else:
         docker_builder = None
-        mulled_build_and_test = False
+        container_test = False
     logger.error(
         "Fixture: Building 'one' %s",
         "within docker" if docker_builder else "locally",
@@ -178,7 +179,7 @@ def single_build(request, recipes_fixture, config_fixture):
         force=True,
         pkg_paths=pkg_paths,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
     )
     logger.error(
         "Fixture: Building 'one' %s -- DONE",
@@ -198,10 +199,10 @@ def multi_build(request, recipes_fixture, config_fixture):
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
         )
-        mulled_build_and_test = True
+        container_test = True
     else:
         docker_builder = None
-        mulled_build_and_test = False
+        container_test = False
     logger.error(
         "Fixture: Building one/two/three %s",
         "within docker" if docker_builder else "locally",
@@ -216,7 +217,7 @@ def multi_build(request, recipes_fixture, config_fixture):
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
     )
     logger.error(
         "Fixture: Building one/two/three %s -- DONE",
@@ -239,10 +240,10 @@ def multi_build_exclude(request, recipes_fixture, config_fixture):
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
         )
-        mulled_build_and_test = True
+        container_test = True
     else:
         docker_builder = None
-        mulled_build_and_test = False
+        container_test = False
     logger.error(
         "Fixture: Building one/two (and not three) %s",
         "within docker" if docker_builder else "locally",
@@ -257,7 +258,7 @@ def multi_build_exclude(request, recipes_fixture, config_fixture):
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
         exclude=["three"],
     )
     logger.error(
@@ -313,7 +314,7 @@ def single_upload(request):
         force=True,
         pkg_paths=pkg_paths,
         docker_builder=None,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result.success
 
@@ -383,7 +384,7 @@ def test_single_build_pkg_dir(recipes_fixture):
         pkg_dir=Path.cwd() / "output",
         docker_base_image=BUILD_ENV_IMAGE,
     )
-    mulled_build_and_test = False
+    container_test = False
     logger.error("DONE")
     logger.error("Fixture: Building 'one' within docker with pkg_dir")
 
@@ -403,7 +404,7 @@ def test_single_build_pkg_dir(recipes_fixture):
         force=True,
         pkg_paths=pkg_paths,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
     )
     logger.error("Fixture: Building 'one' within docker and pkg_dir -- DONE")
     assert res.success
@@ -501,7 +502,7 @@ def test_docker_build_fails(recipes_fixture, config_fixture):
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=True,
+        container_test=True,
     )
     assert not result
 
@@ -552,10 +553,10 @@ def test_get_deps():
 
 
 @pytest.mark.long_running_1
-@pytest.mark.parametrize("mulled_build_and_test", PARAMS, ids=IDS)
-def test_conda_as_dep(config_fixture, mulled_build_and_test):
+@pytest.mark.parametrize("container_test", PARAMS, ids=IDS)
+def test_conda_as_dep(config_fixture, container_test):
     docker_builder = None
-    if mulled_build_and_test:
+    if container_test:
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True,
             docker_base_image=BUILD_ENV_IMAGE,
@@ -588,7 +589,7 @@ def test_conda_as_dep(config_fixture, mulled_build_and_test):
         recipe_folder,
         config,
         recipes,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
         force=False,
         docker_builder=docker_builder,
     )
@@ -879,7 +880,7 @@ def test_rendering_sandboxing():
                 rattler_output_dir=rattler_output_dir,
                 force=False,
                 pkg_paths=pkg_paths,
-                mulled_build_and_test=False,
+                container_test=False,
                 raise_error=True,
             )
         assert "'GITHUB_TOKEN' is undefined" in str(excinfo.value.stdout)
@@ -907,7 +908,7 @@ def test_rendering_sandboxing():
                 rattler_output_dir=rattler_output_dir,
                 force=False,
                 pkg_paths=pkg_paths,
-                mulled_build_and_test=False,
+                container_test=False,
             )
         assert "'GITHUB_TOKEN' is undefined" in str(excinfo.value)
 
@@ -1017,7 +1018,7 @@ def test_env_sandboxing():
             rattler_output_dir=rattler_output_dir,
             force=False,
             pkg_paths=pkg_paths,
-            mulled_build_and_test=False,
+            container_test=False,
         )
 
     for pkg in pkg_paths:
@@ -1075,7 +1076,7 @@ def test_skip_dependencies(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     for pkg in pkgs["one"]:
         assert pkg.exists()
@@ -1088,6 +1089,39 @@ def test_skip_dependencies(config_fixture):
     for _pkgs in pkgs.values():
         for pkg in _pkgs:
             ensure_missing(pkg)
+
+
+def test_build_continues_after_recipe_render_error(monkeypatch, tmp_path, caplog):
+    recipe_contents = {
+        "broken": 'build:\n  run_exports:\n    - {{ pin_subpackage("missing") }}\n',
+        "dependent": "requirements:\n  run:\n    - broken\n",
+        "independent": "",
+    }
+    recipes = []
+    for name, extra_sections in recipe_contents.items():
+        recipe_dir = tmp_path / name
+        recipe_dir.mkdir()
+        (recipe_dir / "meta.yaml").write_text(
+            f'package:\n  name: {name}\n  version: "1.0"\n{extra_sections}'
+        )
+        recipes.append(RecipePath(recipe_dir, CONDA))
+
+    build_package = Mock(return_value=build.BuildResult(True, None))
+    monkeypatch.setattr(build, "build", build_package)
+    monkeypatch.setattr(
+        build.graph, "parallel_iter", lambda func, items, _description: map(func, items)
+    )
+    caplog.set_level(logging.INFO, logger=build.__name__)
+
+    assert not build.build_recipes(
+        tmp_path, Config(channels=[]), recipes, keep_old_work=True
+    )
+    build_package.assert_called_once()
+    assert build_package.call_args.kwargs["recipe"].path == tmp_path / "independent"
+    assert f"could not render recipe {tmp_path / 'broken'}" in caplog.text
+    assert "Didn't find subpackage version info for 'missing'" in caplog.text
+    assert f"BUILD SKIP: skipping {tmp_path / 'dependent'}" in caplog.text
+    assert f"BUILD SUMMARY: FAILED recipe {tmp_path / 'broken'}" in caplog.text
 
 
 class TestSubdags:
@@ -1105,7 +1139,7 @@ class TestSubdags:
             recipes,
             n_workers=n_workers,
             worker_offset=worker_offset,
-            mulled_build_and_test=False,
+            container_test=False,
         )
 
     def test_subdags_out_of_range(self, recipes_fixture, config_fixture):
@@ -1145,7 +1179,7 @@ def test_build_empty_extra_container():
         force=False,
         rattler_output_dir=rattler_output_dir,
         pkg_paths=pkg_paths,
-        mulled_build_and_test=True,
+        container_test=True,
     )
     assert build_result.success
     for pkg in pkgs:
@@ -1204,7 +1238,7 @@ def test_build_container_no_default_gcc(tmp_path):
         force=False,
         pkg_paths=pkg_paths,
         docker_builder=docker_builder,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result.success
 
@@ -1245,7 +1279,7 @@ def test_bioconda_pins(caplog, config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
@@ -1315,6 +1349,26 @@ def test_load_platform_metas_preserves_complete_target_platform(
     assert Path(api.get_output_file_paths(meta)[0]).parent.name == expected_subdir
 
 
+def _repository_package(
+    channel: str,
+    subdir: Subdir,
+    build: str,
+    *,
+    name: str = "samtools",
+    version: str = "1.24",
+    build_number: int = 1,
+) -> PackageRecord:
+    return PackageRecord(
+        name=name,
+        version=version,
+        build=build,
+        build_number=build_number,
+        depends=(),
+        channel=Channel(channel),
+        subdir=subdir,
+    )
+
+
 def test_filter_existing_packages_queries_rendered_target_subdir(monkeypatch):
     monkeypatch.setattr(RepoData, "config", Config(channels=[Channel("bioconda")]))
     meta = Mock()
@@ -1327,12 +1381,12 @@ def test_filter_existing_packages_queries_rendered_target_subdir(monkeypatch):
     meta.config.host_subdir = PackageSubdir.LINUX_AARCH64
     queried_platforms = []
 
-    def get_package_data(_self, _keys, **kwargs):
-        queried_platforms.append(kwargs["platform"])
+    def get_packages(_self, query: PackageQuery):
+        queried_platforms.append(query.subdirs)
         return []
 
     monkeypatch.setattr(RepoData, "config", Config(channels=[Channel("bioconda")]))
-    monkeypatch.setattr(RepoData, "get_package_data", get_package_data)
+    monkeypatch.setattr(RepoData, "get_packages", get_packages)
 
     assert conda_recipes._filter_existing_packages([meta], [Channel("bioconda")]) == (
         [meta],
@@ -1340,7 +1394,7 @@ def test_filter_existing_packages_queries_rendered_target_subdir(monkeypatch):
         set(),
         {},
     )
-    assert queried_platforms == [[PackageSubdir.LINUX_AARCH64, "noarch"]]
+    assert queried_platforms == [(PackageSubdir.LINUX_AARCH64, "noarch")]
 
 
 @pytest.mark.parametrize(
@@ -1350,7 +1404,6 @@ def test_filter_existing_packages_queries_rendered_target_subdir(monkeypatch):
 def test_divergent_build_error_shows_published_and_local_builds(
     monkeypatch, local_builds
 ):
-    ExistingBuild = namedtuple("ExistingBuild", ["channel", "subdir", "build"])
     metas = []
     for build_id in local_builds:
         meta = Mock()
@@ -1366,9 +1419,15 @@ def test_divergent_build_error_shows_published_and_local_builds(
     monkeypatch.setattr(conda_recipes, "_load_platform_metas", render)
     monkeypatch.setattr(
         RepoData,
-        "get_package_data",
+        "get_packages",
         lambda *_args, **_kwargs: [
-            ExistingBuild("bioconda", PackageSubdir.LINUX_64, "h60f3df9_12")
+            _repository_package(
+                "bioconda",
+                PackageSubdir.LINUX_64,
+                "h60f3df9_12",
+                version="1.3.1",
+                build_number=12,
+            )
         ],
     )
 
@@ -1385,8 +1444,6 @@ def test_divergent_build_error_shows_published_and_local_builds(
 
 
 def test_get_package_paths_force_builds_existing_and_logs_force(caplog, monkeypatch):
-    # get_package_data yields namedtuple rows for ["channel", "subdir", "build"]
-    ExistingBuild = namedtuple("ExistingBuild", ["channel", "subdir", "build"])
     meta = Mock()
     meta.name.return_value = "samtools"
     meta.version.return_value = "1.24"
@@ -1397,7 +1454,7 @@ def test_get_package_paths_force_builds_existing_and_logs_force(caplog, monkeypa
     meta.noarch_python = False
     meta.config.host_subdir = PackageSubdir.LINUX_64
     existing_builds = [
-        ExistingBuild(
+        _repository_package(
             channel="bioconda", subdir=PackageSubdir.LINUX_64, build="h391949c_1"
         )
     ]
@@ -1410,13 +1467,8 @@ def test_get_package_paths_force_builds_existing_and_logs_force(caplog, monkeypa
     )
     monkeypatch.setattr(
         RepoData,
-        "get_package_data",
-        lambda _self, keys, **_k: (
-            []
-            if keys == ["channel", "build", "subdir"]
-            # check_recipe_skippable: no matching version + build number yet
-            else existing_builds  # _filter_existing_packages
-        ),
+        "get_packages",
+        lambda _self, _query: existing_builds,
     )
     monkeypatch.setattr(
         conda_recipes.api,
@@ -1450,8 +1502,6 @@ def test_get_package_paths_reports_channels_per_multi_output(caplog, monkeypatch
     lookup keyed on ``(subdir, build)`` alone collapses them into one entry
     and every output reports the union of the channels holding its siblings.
     """
-    # get_package_data yields namedtuple rows for ["channel", "subdir", "build"]
-    ExistingBuild = namedtuple("ExistingBuild", ["channel", "subdir", "build"])
 
     def make_output(name):
         meta = Mock()
@@ -1468,8 +1518,26 @@ def test_get_package_paths_reports_channels_per_multi_output(caplog, monkeypatch
     outputs = [make_output("r-seurat"), make_output("r-seuratdata")]
     # Each output exists in exactly one channel, and not in the same one.
     rows_by_name = {
-        "r-seurat": [ExistingBuild("bioconda", "noarch", "py311_0")],
-        "r-seuratdata": [ExistingBuild("conda-forge", "noarch", "py311_0")],
+        "r-seurat": [
+            _repository_package(
+                "bioconda",
+                "noarch",
+                "py311_0",
+                name="r-seurat",
+                version="5.0.0",
+                build_number=0,
+            )
+        ],
+        "r-seuratdata": [
+            _repository_package(
+                "conda-forge",
+                "noarch",
+                "py311_0",
+                name="r-seuratdata",
+                version="5.0.0",
+                build_number=0,
+            )
+        ],
     }
 
     monkeypatch.setattr(
@@ -1483,13 +1551,11 @@ def test_get_package_paths_reports_channels_per_multi_output(caplog, monkeypatch
         lambda *_a, **_k: ("noarch", outputs),
     )
 
-    def get_package_data(_self, keys, name: str = "", **_kwargs):
-        if keys == ["channel", "build", "subdir"]:
-            # check_recipe_skippable: no matching version + build number yet
-            return []
-        return rows_by_name[name]  # _filter_existing_packages
+    def get_packages(_self, query: PackageQuery):
+        assert query.names is not None
+        return rows_by_name[query.names[0]]
 
-    monkeypatch.setattr(RepoData, "get_package_data", get_package_data)
+    monkeypatch.setattr(RepoData, "get_packages", get_packages)
     monkeypatch.setattr(
         conda_recipes.api,
         "get_output_file_paths",
@@ -1535,12 +1601,12 @@ def test_check_recipe_skippable_queries_requested_target(monkeypatch, config_fix
         loaded_targets.append((finalize, target_platform))
         return PackageSubdir.LINUX_AARCH64, [meta]
 
-    def get_package_data(_self, _key, **kwargs):
-        queried_platforms.append(kwargs["platform"])
+    def get_packages(_self, query: PackageQuery):
+        queried_platforms.append(query.subdirs)
         return []
 
     monkeypatch.setattr(conda_recipes, "_load_platform_metas", load_platform_metas)
-    monkeypatch.setattr(RepoData, "get_package_data", get_package_data)
+    monkeypatch.setattr(RepoData, "get_packages", get_packages)
 
     assert not conda_recipes.check_recipe_skippable(
         Path("samtools"),
@@ -1548,7 +1614,7 @@ def test_check_recipe_skippable_queries_requested_target(monkeypatch, config_fix
         target_platform=ContainerPlatform.LINUX_ARM64,
     )
     assert loaded_targets == [(False, ContainerPlatform.LINUX_ARM64)]
-    assert queried_platforms == [[PackageSubdir.LINUX_AARCH64, "noarch"]]
+    assert queried_platforms == [(PackageSubdir.LINUX_AARCH64, "noarch")]
 
 
 @pytest.mark.parametrize("duplicate_channel", [False, True])
@@ -1574,13 +1640,13 @@ def test_check_recipe_skippable_logs_channels_with_build(
         "config",
         Config(channels=[Channel("bioconda"), Channel("conda-forge")]),
     )
-    rows = [("conda-forge", "h123_1", PackageSubdir.LINUX_64)]
+    rows = [_repository_package("conda-forge", PackageSubdir.LINUX_64, "h123_1")]
     if duplicate_channel:
-        rows.append(("bioconda", "h123_1", PackageSubdir.LINUX_64))
+        rows.append(_repository_package("bioconda", PackageSubdir.LINUX_64, "h123_1"))
     monkeypatch.setattr(
         RepoData,
-        "get_package_data",
-        lambda _self, _keys, **_k: rows,
+        "get_packages",
+        lambda _self, _query: rows,
     )
 
     caplog.set_level(logging.INFO, logger="bioconda_utils.conda.recipes")
@@ -1593,7 +1659,7 @@ def test_check_recipe_skippable_logs_channels_with_build(
     assert f"channel(s) [{expected_channels}]" in caplog.text
 
     # A second distinct build remains a second variant, even in the same subdir.
-    rows.append(("conda-forge", "h456_1", PackageSubdir.LINUX_64))
+    rows.append(_repository_package("conda-forge", PackageSubdir.LINUX_64, "h456_1"))
     assert not conda_recipes.check_recipe_skippable(
         Path("samtools"),
         [Channel("bioconda"), Channel("conda-forge")],
@@ -1765,7 +1831,7 @@ def test_load_conda_build_config_reads_pinnings_from_env_root(monkeypatch, tmp_p
     # The packaged config is resolved relative to the bioconda_utils package,
     # independent of the working directory the interpreter was started from.
     packaged = Path(config.exclusive_config_files[1])
-    assert packaged.name == "bioconda_utils-conda_build_config.yaml"
+    assert packaged.name == "conda_build_config.yaml"
     assert packaged.is_file()
 
 
@@ -1803,7 +1869,7 @@ def test_cb3_outputs(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
@@ -1845,7 +1911,7 @@ def test_compiler(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
@@ -1924,7 +1990,7 @@ def test_nested_recipes(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_results
 
@@ -1942,7 +2008,7 @@ def test_conda_build_sysroot(config_fixture):
     Test if CONDA_BUILD_SYSROOT is empty/unset and correctly set after compiler activation.
     """
     # conda-build >=3.18.0 sets CONDA_BUILD_SYSROOT to a hard-coded default path.
-    # We clear its value in our bioconda_utils-conda_build_config.yaml.
+    # We clear its value in our bioconda_utils/conda_build_config.yaml.
     # With CONDA_BUILD_SYSROOT being empty, the activation script of clang_osx-64
     # can set it to a valid path.
     r = Recipes(
@@ -1980,7 +2046,7 @@ def test_conda_build_sysroot(config_fixture):
         config,
         recipes,
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 
@@ -2032,16 +2098,16 @@ def test_skip_unsatisfiable_pin_compatible(config_fixture):
         config,
         [RecipePath(path=r.recipe_dirs["one"], build_system=CONDA)],
         force=False,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
     assert len(conda_build_bridge.load_all_meta(r.recipe_dirs["two"])) == 1
 
 
-@pytest.mark.parametrize("mulled_build_and_test", PARAMS, ids=IDS)
+@pytest.mark.parametrize("container_test", PARAMS, ids=IDS)
 @pytest.mark.parametrize("pkg_format", ["1", "2"])
 def test_pkg_test_conda_package_format(
-    config_fixture, pkg_format, mulled_build_and_test, tmp_path, monkeypatch
+    config_fixture, pkg_format, container_test, tmp_path, monkeypatch
 ):
     """
     Running a mulled-build test with .tar.bz2/.conda package formats
@@ -2083,7 +2149,7 @@ def test_pkg_test_conda_package_format(
     )
     r.write_recipes()
     docker_builder = None
-    if mulled_build_and_test:
+    if container_test:
         # Override conda_build.pkg_format in build_script_template.
         build_script_template = re.sub(
             "^(conda config.*)",
@@ -2109,7 +2175,7 @@ def test_pkg_test_conda_package_format(
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
     )
     assert build_result
 
@@ -2164,7 +2230,7 @@ def test_rattler_recipe(config_fixture):
         config,
         recipes,
         docker_builder=docker_builder,
-        mulled_build_and_test=False,
+        container_test=False,
     )
     assert build_result
 

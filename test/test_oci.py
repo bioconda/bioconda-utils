@@ -54,3 +54,27 @@ def test_skopeo_env_keeps_surrounding_environment():
     env = oci.skopeo_env()
 
     assert env.items() >= os.environ.items()
+
+
+def test_skopeo_only_translates_stock_legacy_config(monkeypatch, tmp_path):
+    monkeypatch.setattr(oci, "env_root", lambda: tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("CONTAINERS_REGISTRIES_CONF", raising=False)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/skopeo").touch()
+    packaged = tmp_path / "etc/containers/registries.conf"
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text("""
+[registries.search]
+registries = ["docker.io", "quay.io", "registry.fedoraproject.org"]
+[registries.insecure]
+registries = []
+[registries.block]
+registries = []
+""")
+    assert oci.skopeo_env()["CONTAINERS_REGISTRIES_CONF"].endswith("registries.conf")
+    monkeypatch.setenv("CONTAINERS_REGISTRIES_CONF", "custom")
+    assert oci.skopeo_env()["CONTAINERS_REGISTRIES_CONF"] == "custom"
+    monkeypatch.delenv("CONTAINERS_REGISTRIES_CONF")
+    packaged.write_text(packaged.read_text().replace("docker.io", "other"))
+    assert "CONTAINERS_REGISTRIES_CONF" not in oci.skopeo_env()

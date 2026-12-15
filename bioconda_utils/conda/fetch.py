@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import aiofiles
 import aiohttp
@@ -79,15 +79,12 @@ def fetch(
 
     # asyncio.run cancels the fetch on SIGINT before raising
     # KeyboardInterrupt, so pending connections close cleanly
-    return cast(
-        list[Any],
-        asyncio.run(
-            async_fetch(
-                requests,
-                allow_404=allow_404,
-                return_exceptions=return_exceptions,
-            )
-        ),
+    return asyncio.run(
+        async_fetch(
+            requests,
+            allow_404=allow_404,
+            return_exceptions=return_exceptions,
+        )
     )
 
 
@@ -123,7 +120,7 @@ async def async_fetch(
                 progress,
                 task,
             ):
-                result = [None] * len(coros)
+                result: list[Any] = [None] * len(coros)
                 for coro in progress.track(
                     asyncio.as_completed(coros), total=len(coros), task_id=task
                 ):

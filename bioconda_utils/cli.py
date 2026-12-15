@@ -501,11 +501,11 @@ def diagnostics() -> None:
         soft_wrap=True,
     )
     report_console.print(
-        Text.assemble(("package subdir: ", "bold cyan"), str(config.subdir)),
+        Text.assemble(("package subdir: ", "bold cyan"), config.subdir),
         soft_wrap=True,
     )
     report_console.print(
-        Text.assemble(("conda-build root: ", "bold cyan"), str(config.croot)),
+        Text.assemble(("conda-build root: ", "bold cyan"), config.croot),
         soft_wrap=True,
     )
     report_console.print("Conda-build configuration files", style="bold")
@@ -563,10 +563,25 @@ def build(
             help="Conda package subdirectory to build. Requires --docker.",
         ),
     ] = None,
-    mulled_build_and_test: Annotated[
+    container_test: Annotated[
         bool,
         typer.Option(
-            "--mulled-build-and-test",
+            "--container-test",
+            help="Run package tests in a container without requiring a reusable image.",
+        ),
+    ] = False,
+    container_export: Annotated[
+        Path | None,
+        typer.Option(
+            "--container-export",
+            file_okay=False,
+            help="Build and test images, then save Docker archives in this directory.",
+        ),
+    ] = None,
+    container_build: Annotated[
+        bool,
+        typer.Option(
+            "--container-build",
             help="Build a mulled container for the package and run the recipe's tests inside it.",
         ),
     ] = False,
@@ -688,13 +703,6 @@ def build(
             "--disable-live-logs", help="Disable live logging during the build process"
         ),
     ] = False,
-    presolved_mulled_build_and_test: Annotated[
-        bool,
-        typer.Option(
-            "--presolved-mulled-build-and-test/--no-presolved-mulled-build-and-test",
-            help="Use the pre-solved mulled build-and-test path.",
-        ),
-    ] = True,
     no_fast_resolve: Annotated[
         bool,
         typer.Option(
@@ -734,6 +742,10 @@ def build(
     _setup_runtime(loglevel, logfile, logfile_level, threads=threads)
     target_platform = _container_platform_for_build(platform, docker)
     parsed_upload_target = _parse_quay_upload_target(container_upload_target)
+    if container_test and (container_build or container_export or parsed_upload_target):
+        raise typer.BadParameter(
+            "--container-test cannot be combined with image build, export or upload."
+        )
     image_records_dir = _resolve_image_records_dir(
         image_records_dir, parsed_upload_target
     )
@@ -798,7 +810,7 @@ def build(
         cfg,
         recipes,
         force=force,
-        mulled_build_and_test=mulled_build_and_test,
+        container_test=container_test,
         docker_builder=docker_builder,
         anaconda_upload=anaconda_upload,
         mulled_upload_target=parsed_upload_target,
@@ -815,7 +827,8 @@ def build(
         live_logs=not disable_live_logs,
         exclude=exclude,
         subdag_depth=subdag_depth,
-        presolved_mulled_build_and_test=presolved_mulled_build_and_test,
+        container_build=container_build,
+        container_export=container_export,
         fast_resolve=not no_fast_resolve,
         target_platform=target_platform,
         image_records_dir=image_records_dir,
@@ -1079,7 +1092,7 @@ def duplicates(
         raise ValueError(
             "Removing packages is only supported in case of --strict-build."
         )
-    from .conda.repodata import RepoData
+    from .conda.repodata import PackageQuery, RepoData
     from .config import load_config
 
     config_data = load_config(config)
@@ -1121,8 +1134,21 @@ def duplicates(
                     ).stdout
                 )
 
+    def package_specs(channel: Channel) -> set[tuple[str, ...]]:
+        if not strict_version and not strict_build:
+            return {
+                (name,)
+                for name in repodata.get_package_names(
+                    PackageQuery(channels=(channel,))
+                )
+            }
+        refs = repodata.get_package_refs(PackageQuery(channels=(channel,)))
+        if strict_build:
+            return {tuple(ref) for ref in refs}
+        return {(ref.name, ref.version) for ref in refs}
+
     repodata = RepoData()
-    our_package_specs = set(repodata.get_package_data(check_fields, our_channel))
+    our_package_specs = package_specs(our_channel)
     logger.info(
         "%s unique packages specs to consider in %s",
         len(our_package_specs),
@@ -1130,13 +1156,13 @@ def duplicates(
     )
     duplicate = defaultdict(list)
     for candidate_channel in channels:
-        package_specs = set(repodata.get_package_data(check_fields, candidate_channel))
+        candidate_specs = package_specs(candidate_channel)
         logger.info(
             "%s unique packages specs to consider in %s",
-            len(package_specs),
+            len(candidate_specs),
             candidate_channel,
         )
-        dups = our_package_specs & package_specs
+        dups = our_package_specs & candidate_specs
         logger.info("  (of which %s are duplicate)", len(dups))
         for spec in dups:
             duplicate[spec].append(candidate_channel)
@@ -1157,7 +1183,7 @@ def duplicates(
                     f"/files?version={spec[1]}\n"
                 )
         else:
-            table.add_row(*[str(part) for part in spec], ",".join(dup_channels))
+            table.add_row(*spec, ",".join(dup_channels))
     if not url and not remove:
         report_console.print(table)
 
@@ -1381,7 +1407,6 @@ def bioconductor_skeleton(
         bioconda-utils bioconductor-skeleton --packages DESeq2 --packages edgeR --recursive
         bioconda-utils bioconductor-skeleton --update-all"""
     _setup_runtime(loglevel, logfile, logfile_level)
-    import requests
 
     from . import bioconductor_skeleton as _bioconductor_skeleton
     from .config import load_config
@@ -1417,7 +1442,7 @@ def bioconductor_skeleton(
                     skip_if_in_channels=skip_channels,
                     needs_x=k in needs_x,
                 )
-            except (OSError, RuntimeError, ValueError, requests.RequestException):
+            except (OSError, RuntimeError, ValueError):
                 problems.append(k)
         if len(problems):
             error_console.print(
@@ -1872,13 +1897,117 @@ def handle_merged_pr(
             platform=fallback_build_platform,
             anaconda_upload=not dry_run,
             container_upload_target=parsed_upload_target if not dry_run else None,
-            mulled_build_and_test=True,
+            container_build=True,
             image_records_dir=image_records_dir,
             use_existing_auth=use_existing_auth,
         )
     else:
         success = res != UploadResult.FAILURE
     sys.exit(0 if success else 1)
+
+
+@app.command("repair-containers")
+def repair_containers(
+    package: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--package", help="Limit to these Bioconda package names. Repeatable."
+        ),
+    ] = None,
+    since: Annotated[
+        str,
+        typer.Option(
+            help="Look back this many days or hours by package timestamp, e.g. 7d or 24h."
+        ),
+    ] = "7d",
+    platform: Annotated[
+        list[PackageSubdir] | None,
+        typer.Option(
+            "--platform",
+            help="Conda package subdirectory to repair (linux-64 or linux-aarch64). Repeatable. Defaults to both.",
+        ),
+    ] = None,
+    images_only: Annotated[
+        bool,
+        typer.Option(
+            help="Build and stage missing images without publishing manifests."
+        ),
+    ] = False,
+    manifests_only: Annotated[
+        bool, typer.Option(help="Only reconcile manifests from existing images.")
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option(help="Inspect packages and Quay without building or publishing."),
+    ] = False,
+    use_existing_auth: UseExistingAuthOpt = False,
+    cache: CacheOpt = None,
+    refresh_repodata: RefreshRepodataOpt = False,
+    loglevel: LoglevelOpt = "info",
+    logfile: LogfileOpt = None,
+    logfile_level: LogfileLevelOpt = "debug",
+) -> None:
+    """Repair recent Bioconda containers and their exact-build and multi-arch Quay refs.
+
+    Cross-platform builds require emulation. For native CI builds, run
+    --images-only with each runner's --platform, then --manifests-only once.
+    """
+    import time
+
+    from .conda.repodata import PackageQuery, RepoData
+    from .containers import container_manifests
+    from .containers.repair import REPAIR_PLATFORMS, Repair, RepairMode, RepairOptions
+
+    supported = {target.to_subdir() for target in REPAIR_PLATFORMS}
+    subdirs = set(platform) if platform else supported
+    if not subdirs.issubset(supported):
+        raise typer.BadParameter(
+            "Expected linux-64 or linux-aarch64", param_hint="--platform"
+        )
+    if images_only and manifests_only:
+        raise typer.BadParameter(
+            "--images-only and --manifests-only are mutually exclusive"
+        )
+    match = re.fullmatch(r"([1-9][0-9]*)([dh])", since)
+    if not match:
+        raise typer.BadParameter(
+            "Expected a positive duration such as 7d or 24h", param_hint="--since"
+        )
+    cutoff = (
+        int(time.time() * 1000)
+        - int(match[1]) * {"d": 86400000, "h": 3600000}[match[2]]
+    )
+    _setup_runtime(loglevel, logfile, logfile_level)
+    _configure_caches(cache, refresh_repodata)
+    try:
+        creds = (
+            container_manifests.registry_creds()
+            if dry_run
+            else container_manifests.resolve_registry_creds(
+                use_existing_auth=use_existing_auth
+            )
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    mode = RepairMode.ALL
+    if images_only:
+        mode = RepairMode.IMAGES_ONLY
+    elif manifests_only:
+        mode = RepairMode.MANIFESTS_ONLY
+    options = RepairOptions(
+        since_ms=cutoff,
+        platforms=frozenset(map(package_subdir_to_container_platform, subdirs)),
+        mode=mode,
+        dry_run=dry_run,
+        use_existing_auth=use_existing_auth,
+    )
+    RepoData.register_config(Config(channels=[Channel("bioconda")]))
+    query = PackageQuery(
+        names=tuple(package) if package else None,
+        subdirs=(*sorted(subdirs), "noarch"),
+    )
+    if Repair(options=options, creds=creds).run(RepoData().get_packages(query)):
+        raise typer.Exit(1)
 
 
 @app.command("create-mulled-manifests")

@@ -21,6 +21,7 @@ from typing import Any, Literal, NamedTuple, cast
 import conda.gateways.logging
 import jinja2
 from conda_build import api
+from conda_build.exceptions import CondaBuildUserError, RecipeError
 from jinja2 import Environment
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -42,16 +43,21 @@ class JinjaSilentUndefined(jinja2.Undefined):
     Python's conversion protocols.
     """
 
-    def _fail_with_undefined_error(self, *args, **kwargs):
+    def _silent(self, *args: Any, **kwargs: Any) -> Any:
+        """Return an empty string: Jinja renders a missing value as nothing.
+
+        Jinja declares these operations as returning ``str``, ``bool`` or
+        ``NoReturn``; the deliberate silence works the same for all of them,
+        so the shared implementation is typed as returning ``Any``.
+        """
         return ""
 
+    _fail_with_undefined_error = _silent
     __add__ = __radd__ = __mul__ = __rmul__ = __div__ = __rdiv__ = __truediv__ = (
         __rtruediv__
     ) = __floordiv__ = __rfloordiv__ = __mod__ = __rmod__ = __pos__ = __neg__ = (
         __call__
-    ) = __getitem__ = __lt__ = __le__ = __gt__ = __ge__ = __pow__ = __rpow__ = (
-        _fail_with_undefined_error
-    )
+    ) = __getitem__ = __lt__ = __le__ = __gt__ = __ge__ = __pow__ = __rpow__ = _silent
 
     def __int__(self):
         raise jinja2.UndefinedError(self._undefined_message)
@@ -64,6 +70,35 @@ class JinjaSilentUndefined(jinja2.Undefined):
 
 
 jinja_silent_undef = Environment(undefined=JinjaSilentUndefined)
+
+
+class RecipeRenderError(Exception):
+    """Conda-build could not render the recipe's metadata."""
+
+
+def _render_recipe(
+    recipe: Path,
+    *,
+    config: api.Config,
+    finalize: bool,
+    variants: dict[str, Any] | None = None,
+) -> list[api.MetaDataTuple]:
+    try:
+        return api.render(
+            recipe,
+            config=config,
+            variants=variants,
+            finalize=finalize,
+            bypass_env_check=not finalize,
+        )
+    except (CondaBuildUserError, RecipeError, jinja2.TemplateError) as exc:
+        raise RecipeRenderError(str(exc)) from exc
+    except ValueError as exc:
+        # conda-build's pin_subpackage uses ValueError for both an unknown
+        # output and an internal metadata error. Only the former is a recipe error.
+        if str(exc).startswith("Didn't find subpackage version info for "):
+            raise RecipeRenderError(str(exc)) from exc
+        raise
 
 
 def load_all_meta(recipe: Path, config=None, finalize=True):
@@ -86,11 +121,10 @@ def load_all_meta(recipe: Path, config=None, finalize=True):
     # parameter, just assume we do not want to bypass if `finalize is True`.
     metas = [
         meta
-        for (meta, _, _) in api.render(
+        for (meta, _, _) in _render_recipe(
             recipe,
             config=config,
             finalize=False,
-            bypass_env_check=True,
         )
     ]
     # Render again if we want the finalized version.
@@ -103,12 +137,11 @@ def load_all_meta(recipe: Path, config=None, finalize=True):
         metas = [
             meta
             for non_finalized_meta in metas
-            for (meta, _, _) in api.render(
+            for (meta, _, _) in _render_recipe(
                 recipe,
                 config=config,
                 variants=non_finalized_meta.config.variant,
                 finalize=True,
-                bypass_env_check=False,
             )
         ]
     return metas
@@ -173,19 +206,20 @@ def load_conda_build_config(
 
     pinnings = env_root() / "conda_build_config.yaml"
     # set path to pinnings from conda forge package
-    packaged_config = files("bioconda_utils") / "bioconda_utils-conda_build_config.yaml"
+    packaged_config = files("bioconda_utils") / "conda_build_config.yaml"
     config.exclusive_config_files = [
         str(pinnings),
         str(packaged_config),
     ]
-    variant_config_files = getattr(config, "variant_config_files", None) or []
+    # Config initializes this dynamically; require it even though its type omits it.
+    variant_config_files = cast(Any, config).variant_config_files or []
     for config_file in chain(config.exclusive_config_files, variant_config_files):
         if not Path(config_file).exists():
             raise FileNotFoundError(
                 f"conda-build configuration file does not exist: {config_file}\n"
                 f"Expected the pinnings at {pinnings} (installed by the "
                 "conda-forge-pinning package) and the packaged "
-                "bioconda_utils-conda_build_config.yaml. Variant files passed via "
+                "bioconda_utils/conda_build_config.yaml. Variant files passed via "
                 "variant_config_files must exist as given."
             )
     if subdir is not None and config.subdir != subdir:
@@ -207,7 +241,8 @@ def get_conda_build_config_files(config=None):
     # TODO: open PR upstream for conda-build to support multiple exclusive_config_files
     for file_path in config.exclusive_config_files or []:
         yield CondaBuildConfigFile("-e", file_path)
-    for file_path in config.variant_config_files or []:
+    # Config initializes this dynamically; require it even though its type omits it.
+    for file_path in cast(Any, config).variant_config_files or []:
         yield CondaBuildConfigFile("-m", file_path)
 
 

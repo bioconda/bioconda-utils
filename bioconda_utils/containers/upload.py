@@ -15,10 +15,12 @@ from .._types import (
     local_mulled_image_ref,
     native_container_platform,
 )
+from ..build_string import parse_standard_build_string
 from ..support.subproc import run
 from . import oci
 from .container_manifests import (
     MulledImageRecord,
+    canonical_image_ref,
     platform_ref,
     resolve_registry_creds,
 )
@@ -54,13 +56,23 @@ def anaconda_upload(
 
     if token is None:
         token = os.environ.get("ANACONDA_TOKEN")
-        if token is None:
-            raise ValueError("Env var ANACONDA_TOKEN not found")
+    if not token:
+        raise ValueError("An upload token is required (set ANACONDA_TOKEN)")
+
+    # Keep the token out of command-line diagnostics and disable Rich terminal
+    # formatting so highlighting and wrapping cannot split it in the output.
+    env = {
+        **os.environ,
+        "BINSTAR_API_TOKEN": token,
+        "NO_COLOR": "1",
+        "TTY_COMPATIBLE": "0",
+    }
 
     logger.info("UPLOAD uploading package %s", package)
     try:
-        cmds = ["anaconda", "-t", token, "upload", package.as_posix()] + label_arg
-        run(cmds, secrets=[token])
+        cmds = ["anaconda", "upload", package.as_posix()] + label_arg
+        # The client can prompt for login after an authentication failure.
+        run(cmds, env=env, secrets=[token], stdin=sp.DEVNULL)
         logger.info("UPLOAD SUCCESS: uploaded package %s", package)
         return True
 
@@ -103,12 +115,11 @@ def mulled_upload(
     Returns:
       A manifest publication record for the image uploaded to quay.io.
     """
+    parse_standard_build_string(image.build_string)
     target_platform = target_platform or native_container_platform()
-    canonical_ref = (
-        f"quay.io/{quay_target}/{image.name}:{image.version}--{image.build_string}"
-    )
+    canonical_ref = canonical_image_ref(image, quay_target)
     # mulled-build tags the local image under the canonical biocontainers
-    # namespace (see pkg_test.mulled_build_and_test), regardless of the upload
+    # namespace (see pkg_test.build_and_test_mulled_image), regardless of the upload
     # target. local_mulled_image_ref is the shared source of truth for that ref;
     # the registry destination (canonical_ref) keeps the requested target namespace.
     local_ref = local_mulled_image_ref(image, target_platform)
