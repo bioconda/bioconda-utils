@@ -154,8 +154,10 @@ def test_rebuild_and_staging_only(monkeypatch, registry):
             canonical_image_ref(pkg.build_ref, TARGET), AMD64, "staging", "digest"
         )
     )
+    purge = Mock()
     monkeypatch.setattr(repair.pkg_test, "build_and_test_mulled_image", build)
     monkeypatch.setattr(repair.upload, "mulled_upload", push)
+    monkeypatch.setattr(repair.docker_utils, "purgeImage", purge)
     preview = job(dry_run=True)
     with monkeypatch.context() as dry_run:
         dry_run.setattr(repair, "MulledImageRecord", Mock(side_effect=AssertionError))
@@ -168,7 +170,28 @@ def test_rebuild_and_staging_only(monkeypatch, registry):
     assert job(mode=RepairMode.IMAGES_ONLY).run(records) == 0
     assert "debian" in build.call_args.kwargs["base_image"]
     push.assert_called_once()
+    purge.assert_called_once_with(pkg.build_ref, AMD64)
     assert not registry
+
+
+def test_upload_failure_keeps_local_image(monkeypatch, registry):
+    pkg = package()
+    monkeypatch.setattr(
+        repair, "download_package", lambda pkg, root: root / pkg.filename
+    )
+    monkeypatch.setattr(
+        pkg_test.ContainerSettings,
+        "from_package",
+        lambda path: pkg_test.ContainerSettings(),
+    )
+    monkeypatch.setattr(repair.pkg_test, "build_and_test_mulled_image", Mock())
+    monkeypatch.setattr(
+        repair.upload, "mulled_upload", Mock(side_effect=RuntimeError("upload failed"))
+    )
+    purge = Mock()
+    monkeypatch.setattr(repair.docker_utils, "purgeImage", purge)
+    assert job().run([pkg]) == 1
+    purge.assert_not_called()
 
 
 @pytest.mark.parametrize("mode", [RepairMode.ALL, RepairMode.IMAGES_ONLY])
@@ -193,13 +216,18 @@ def test_platform_builds(monkeypatch, registry, mode, selected):
             ref, platform, "staging", f"{platform}-digest"
         )
 
+    purge = Mock()
     monkeypatch.setattr(repair.upload, "mulled_upload", upload)
+    monkeypatch.setattr(repair.docker_utils, "purgeImage", purge)
     run = (
         job(mode=mode, platforms=frozenset([selected])) if selected else job(mode=mode)
     )
     assert run.run([pkg]) == 0
     expected = [selected] if selected else [AMD64, ARM64]
     assert [call.kwargs["target_platform"] for call in build.call_args_list] == expected
+    assert [call.args for call in purge.call_args_list] == [
+        (pkg.build_ref, platform) for platform in expected
+    ]
     if mode == RepairMode.ALL:
         assert (
             registry[ref]

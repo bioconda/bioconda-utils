@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import subprocess as sp
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -26,7 +27,7 @@ from .._types import (
 )
 from ..build_string import UnsupportedBuildString, parse_standard_build_string
 from . import container_manifests as manifests
-from . import pkg_test, upload
+from . import docker_utils, pkg_test, upload
 from .container_manifests import MulledImageRecord, canonical_image_ref
 from .pkg_test import ContainerSettings
 
@@ -239,6 +240,15 @@ class Repair:
             use_existing_auth=self.options.use_existing_auth,
         )
         self.built += 1
+        try:
+            docker_utils.purgeImage(pkg.build_ref, platform)
+        except (OSError, sp.CalledProcessError) as exc:
+            # The upload already succeeded; cleanup failure must not fail repair.
+            logger.warning(
+                "Could not remove local mulled image for %s: %s",
+                pkg.filename,
+                exc,
+            )
         return record
 
     def matches_older_build(
