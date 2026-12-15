@@ -21,7 +21,7 @@ def test_native_container_mode(
 ):
     temporary = Mock(return_value=object() if temporary_success else None)
     persistent = Mock()
-    monkeypatch.setattr(pkg_test, "test_package_in_temporary_container", temporary)
+    monkeypatch.setattr(pkg_test, "run_presolved_container_test", temporary)
     monkeypatch.setattr(pkg_test, "build_and_test_mulled_image", persistent)
     image = build._test_container(
         Path("one-1.0-h123_0.conda"),

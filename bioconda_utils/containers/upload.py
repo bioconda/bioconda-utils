@@ -20,6 +20,7 @@ from ..support.subproc import run
 from . import oci
 from .container_manifests import (
     MulledImageRecord,
+    canonical_image_ref,
     platform_ref,
     resolve_registry_creds,
 )
@@ -116,9 +117,7 @@ def mulled_upload(
     """
     parse_standard_build_string(image.build_string)
     target_platform = target_platform or native_container_platform()
-    canonical_ref = (
-        f"quay.io/{quay_target}/{image.name}:{image.version}--{image.build_string}"
-    )
+    canonical_ref = canonical_image_ref(image, quay_target)
     # mulled-build tags the local image under the canonical biocontainers
     # namespace (see pkg_test.build_and_test_mulled_image), regardless of the upload
     # target. local_mulled_image_ref is the shared source of truth for that ref;

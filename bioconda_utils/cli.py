@@ -1906,6 +1906,110 @@ def handle_merged_pr(
     sys.exit(0 if success else 1)
 
 
+@app.command("repair-containers")
+def repair_containers(
+    package: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--package", help="Limit to these Bioconda package names. Repeatable."
+        ),
+    ] = None,
+    since: Annotated[
+        str,
+        typer.Option(
+            help="Look back this many days or hours by package timestamp, e.g. 7d or 24h."
+        ),
+    ] = "7d",
+    platform: Annotated[
+        list[PackageSubdir] | None,
+        typer.Option(
+            "--platform",
+            help="Conda package subdirectory to repair (linux-64 or linux-aarch64). Repeatable. Defaults to both.",
+        ),
+    ] = None,
+    images_only: Annotated[
+        bool,
+        typer.Option(
+            help="Build and stage missing images without publishing manifests."
+        ),
+    ] = False,
+    manifests_only: Annotated[
+        bool, typer.Option(help="Only reconcile manifests from existing images.")
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option(help="Inspect packages and Quay without building or publishing."),
+    ] = False,
+    use_existing_auth: UseExistingAuthOpt = False,
+    cache: CacheOpt = None,
+    refresh_repodata: RefreshRepodataOpt = False,
+    loglevel: LoglevelOpt = "info",
+    logfile: LogfileOpt = None,
+    logfile_level: LogfileLevelOpt = "debug",
+) -> None:
+    """Repair recent Bioconda containers and their exact-build and multi-arch Quay refs.
+
+    Cross-platform builds require emulation. For native CI builds, run
+    --images-only with each runner's --platform, then --manifests-only once.
+    """
+    import time
+
+    from .conda.repodata import PackageQuery, RepoData
+    from .containers import container_manifests
+    from .containers.repair import REPAIR_PLATFORMS, Repair, RepairMode, RepairOptions
+
+    supported = {target.to_subdir() for target in REPAIR_PLATFORMS}
+    subdirs = set(platform) if platform else supported
+    if not subdirs.issubset(supported):
+        raise typer.BadParameter(
+            "Expected linux-64 or linux-aarch64", param_hint="--platform"
+        )
+    if images_only and manifests_only:
+        raise typer.BadParameter(
+            "--images-only and --manifests-only are mutually exclusive"
+        )
+    match = re.fullmatch(r"([1-9][0-9]*)([dh])", since)
+    if not match:
+        raise typer.BadParameter(
+            "Expected a positive duration such as 7d or 24h", param_hint="--since"
+        )
+    cutoff = (
+        int(time.time() * 1000)
+        - int(match[1]) * {"d": 86400000, "h": 3600000}[match[2]]
+    )
+    _setup_runtime(loglevel, logfile, logfile_level)
+    _configure_caches(cache, refresh_repodata)
+    try:
+        creds = (
+            container_manifests.registry_creds()
+            if dry_run
+            else container_manifests.resolve_registry_creds(
+                use_existing_auth=use_existing_auth
+            )
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    mode = RepairMode.ALL
+    if images_only:
+        mode = RepairMode.IMAGES_ONLY
+    elif manifests_only:
+        mode = RepairMode.MANIFESTS_ONLY
+    options = RepairOptions(
+        since_ms=cutoff,
+        platforms=frozenset(map(package_subdir_to_container_platform, subdirs)),
+        mode=mode,
+        dry_run=dry_run,
+        use_existing_auth=use_existing_auth,
+    )
+    RepoData.register_config(Config(channels=[Channel("bioconda")]))
+    query = PackageQuery(
+        names=tuple(package) if package else None,
+        subdirs=(*sorted(subdirs), "noarch"),
+    )
+    if Repair(options=options, creds=creds).run(RepoData().get_packages(query)):
+        raise typer.Exit(1)
+
+
 @app.command("create-mulled-manifests")
 def create_mulled_manifests(
     record_paths: Annotated[

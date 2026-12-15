@@ -124,13 +124,13 @@ def test_pkg_test_custom_base_image(build_pkg):
 
 
 @pytest.mark.skipif(SKIP_OSX, reason="skipping on osx")
-def test_pkg_test_temporary_container(build_pkg):
+def test_pkg_test_presolved_container(build_pkg):
     """
-    Running a test in a temporary container with pre-solved spec.
+    Running a test in a container with a pre-solved spec.
     """
     built_packages = build_pkg(RECIPE_ONE)
     for pkg in built_packages:
-        res = pkg_test.test_package_in_temporary_container(pkg)
+        res = pkg_test.run_presolved_container_test(pkg)
         assert res is not None
         assert res.returncode == 0
 

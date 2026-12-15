@@ -67,7 +67,7 @@ def get_package_paths(
         rattler_output_dir: Rattler output directory; required for rattler recipes.
         global_variants: Rattler variant configuration; required for rattler recipes.
         target_platform: Optional target platform used for conda path resolution.
-        validate_manifests: Check for ambiguous tags across all rendered outputs.
+        validate_manifests: Check for ambiguous multi-arch tags across all rendered outputs.
 
     Returns:
         A list of expected package output paths.

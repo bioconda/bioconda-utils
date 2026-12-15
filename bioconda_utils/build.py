@@ -107,10 +107,10 @@ def _test_container(
     live_logs: bool,
     target_platform: ContainerPlatform | None,
 ) -> MulledImage | None:
-    """Use a temporary container for native tests when no image is needed."""
+    """Test directly in a container from a pre-solved spec when no image is needed."""
     if not require_image and container_platform_is_native(target_platform):
         try:
-            result = pkg_test.test_package_in_temporary_container(
+            result = pkg_test.run_presolved_container_test(
                 path,
                 base_image=base_image,
                 conda_image=conda_image,
@@ -273,7 +273,7 @@ def build(
 
     logger.info("BUILD START %s", recipe)
 
-    use_base_image = None
+    container_settings = pkg_test.ContainerSettings()
 
     args: list[str] = []
     rattler_args: list[str] = []
@@ -297,8 +297,10 @@ def build(
         package_name = meta.meta["package"]["name"]
 
         is_noarch = bool(meta.get_value("build/noarch", default=False))
-        use_base_image = meta.get_value("extra/container", {}).get(
-            "extended-base", False
+        container_settings = pkg_test.ContainerSettings(
+            extended_base=bool(
+                meta.get_value("extra/container", {}).get("extended-base", False)
+            )
         )
     elif recipe.build_system == BuildSystem.RATTLER:
         # We only need the rattler_args when building with docker_builder. When building without
@@ -322,10 +324,7 @@ def build(
             rattler_args += ["--skip-existing", "all"]
 
         logger.debug("Build and Channel Args: %s", rattler_args)
-    if use_base_image:
-        base_image = "quay.io/bioconda/base-glibc-debian-bash:3.1"
-    else:
-        base_image = "quay.io/bioconda/base-glibc-busybox-bash:3.1"
+    base_image = container_settings.base_image
 
     build_failure_record = BuildFailureRecord(recipe.path)
     build_failure_record_existed_before_build = build_failure_record.exists()

@@ -587,3 +587,16 @@ def test_empty_name_filter_does_not_download(sharded):
     assert repository.get_package_names(PackageQuery(names=())) == []
     assert not repository.has_package(PackageQuery(names=()))
     assert requests == []
+
+
+def test_package_artifact_metadata(sharded, monkeypatch):
+    repo, bodies, _ = sharded
+    checksum = "ab" * 32
+    item = dict(record(), timestamp=1700000000000, sha256=checksum)
+    set_index(repo, bodies, example="hash")
+    set_shard(repo, bodies, [dict(item, sha256=bytes.fromhex(checksum))])
+    fallback(repo, monkeypatch, [item])
+    rows = repo.get_packages(PackageQuery(names=("example",)))
+    assert [(row.filename, row.timestamp, row.sha256) for row in rows] == [
+        ("0", 1700000000000, checksum)
+    ] * 2

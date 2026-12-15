@@ -43,6 +43,7 @@ bioconda_utils = [
     "bioconda_utils-requirements-docs.txt",
     "conda_build_config.yaml",
     "config.schema.yaml",
+    "containers/registries.conf",
     "templates/*",
     "templates/css/*",
     "maintainers.yaml",

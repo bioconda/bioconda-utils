@@ -7,9 +7,12 @@ import logging
 import os
 import shlex
 import subprocess as sp
+import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 import rattler_build as rb
 import yaml
@@ -18,7 +21,10 @@ from .._types import (
     MULLED_LOCAL_NAMESPACE,
     Channel,
     ContainerPlatform,
+    PackageSubdir,
     PkgBuildRef,
+    native_container_platform,
+    normalize_additional_platforms,
 )
 from ..support.subproc import run
 
@@ -27,11 +33,77 @@ logger = logging.getLogger(__name__)
 # Will be provided to mulled-build via "CONDA_IMAGE" env var.
 CREATE_ENV_IMAGE = os.getenv("CREATE_ENV_IMAGE", "quay.io/bioconda/create-env:latest")
 
+# invfile.lua default when DEST_BASE_IMAGE is unset
+DEFAULT_DEST_BASE_IMAGE = "quay.io/bioconda/base-glibc-busybox-bash:latest"
+
 DEFAULT_CHANNELS: tuple[Channel, ...] = (
     Channel("conda-forge"),
     Channel("local"),
     Channel("bioconda"),
 )
+
+
+@dataclass(frozen=True)
+class ContainerSettings:
+    """Container settings from a rendered package recipe."""
+
+    extended_base: bool = False
+    additional_platforms: frozenset[PackageSubdir] = frozenset()
+
+    @property
+    def base_image(self) -> str:
+        if self.extended_base:
+            return "quay.io/bioconda/base-glibc-debian-bash:3.1"
+        return "quay.io/bioconda/base-glibc-busybox-bash:3.1"
+
+    @classmethod
+    def from_extra(cls, extra: object) -> Self:
+        if extra is None:
+            return cls()
+        if not isinstance(extra, Mapping):
+            raise TypeError("Expected a mapping for recipe extra")
+        container = extra.get("container", {})
+        if not isinstance(container, Mapping):
+            raise TypeError("Expected a mapping for extra.container")
+        extended = container.get("extended-base", False)
+        if not isinstance(extended, bool):
+            raise TypeError("Expected a boolean for extra.container.extended-base")
+        platforms = extra.get(
+            "additional-platforms", extra.get("additional_platforms", [])
+        )
+        if not isinstance(platforms, list) or not all(
+            isinstance(p, str) for p in platforms
+        ):
+            raise TypeError("Expected a list of strings for extra.additional-platforms")
+        return cls(extended, frozenset(normalize_additional_platforms(platforms)))
+
+    @classmethod
+    def from_package(cls, package_path: Path) -> Self:
+        """Read only the embedded conda-build or rattler-build recipe from a package."""
+        from conda_package_streaming.package_streaming import stream_conda_info
+
+        for archive, member in stream_conda_info(package_path):
+            if (
+                member.name
+                not in ("info/recipe/meta.yaml", "info/recipe/rendered_recipe.yaml")
+                or not member.isfile()
+            ):
+                continue
+            stream = archive.extractfile(member)
+            if stream is None:
+                continue
+            with stream:
+                recipe: object = yaml.safe_load(stream)
+            if member.name.endswith("rendered_recipe.yaml") and isinstance(
+                recipe, Mapping
+            ):
+                recipe = recipe.get("recipe")
+            if not isinstance(recipe, Mapping) or not isinstance(
+                recipe.get("package"), Mapping
+            ):
+                raise TypeError(f"Invalid recipe in {package_path.name}")
+            return cls.from_extra(recipe.get("extra"))
+        raise ValueError(f"No rendered recipe in {package_path.name}")
 
 
 def get_test_command(path: Path) -> str:
@@ -350,7 +422,7 @@ def _test_inputs(
     return conda_bld_dir, spec, resolved_channels, tests
 
 
-def test_package_in_temporary_container(
+def run_presolved_container_test(
     path: Path,
     channels: Sequence[Channel] = DEFAULT_CHANNELS,
     base_image: str | None = None,
@@ -358,7 +430,7 @@ def test_package_in_temporary_container(
     live_logs: bool = True,
 ) -> sp.CompletedProcess | None:
     """
-    Test a built package in a temporary container from a pre-solved spec.
+    Test a built package in a container from a pre-solved explicit spec.
 
     This path does not create the BioContainers production image. It exists as
     a faster native-platform test path. If the host-side pre-solve cannot
@@ -396,7 +468,7 @@ def test_package_in_temporary_container(
             logger.info("Pre-solve failed, falling back to mulled-build")
             return None
 
-        logger.info("Using pre-solved explicit spec for temporary container test")
+        logger.info("Using pre-solved explicit spec for container test")
         return _test_with_explicit_spec(
             spec_path,
             tests,
@@ -405,6 +477,41 @@ def test_package_in_temporary_container(
             conda_bld_dir,
             live_logs,
         )
+
+
+def _ensure_local_images(
+    conda_image: str,
+    base_image: str | None,
+    target_platform: ContainerPlatform,
+) -> None:
+    """Pull the Docker-side helper images for *target_platform* before building.
+
+    mulled-build runs ``conda_image`` and ``base_image`` through involucro.
+    Involucro cannot recover when a local tag already points at an image for
+    another platform, because it does not recognize the daemon's
+    platform-mismatch error and aborts instead of pulling the target platform.
+    (The bundled involucro wrapper also sets ``DOCKER_API_VERSION`` so its
+    Docker client does not fall back to API 1.32 for platform-aware pulls.)
+    Pulling explicitly with the docker CLI (which negotiates a modern API and
+    honors ``--platform``) makes the local tag match the requested platform.
+    The pulls are idempotent, so repeated runs stay correct when the target
+    platform changes.
+    """
+    if base_image is None:
+        base_image = DEFAULT_DEST_BASE_IMAGE
+    for ref in (conda_image, base_image):
+        result = run(
+            ["docker", "pull", "--platform", str(target_platform), ref],
+            check=False,
+            live=False,
+        )
+        if result.returncode != 0:
+            logger.warning(
+                "Could not pre-pull %s for %s; continuing and relying on "
+                "locally available images",
+                ref,
+                target_platform,
+            )
 
 
 def build_and_test_mulled_image(
@@ -490,6 +597,20 @@ def build_and_test_mulled_image(
         raise ValueError("CONDA_IMAGE env var already exists!")
     else:
         env["CONDA_IMAGE"] = conda_image
+
+    # The bundled involucro wrapper execs "involucro" from PATH. Prefer the
+    # version installed alongside this interpreter (matching the pinned conda
+    # dependency, which understands --target-platform) over stale copies that
+    # may exist elsewhere on PATH.
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env["PATH"]])
+
+    # Helper images must exist locally for the target platform: involucro
+    # cannot recover from local images for the wrong platform (see
+    # _ensure_local_images).
+    _ensure_local_images(
+        conda_image, base_image, target_platform or native_container_platform()
+    )
+
     with tempfile.TemporaryDirectory() as d:
         p = run(cmd, env=env, cwd=d, live=live_logs, status="Building mulled image...")
 

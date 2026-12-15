@@ -1,7 +1,7 @@
 """Parse and validate conda build strings used by mulled image manifests.
 
 Mulled images are tagged with the package version and full conda build string,
-for example ``samtools:1.24--h9dcdb79_1``.  The shared multi-arch tag drops
+for example ``samtools:1.24--h9dcdb79_1``.  The multi-arch tag drops
 the hash and keeps only the platform-independent variant prefix, for example
 ``samtools:1.24`` or ``htseq:2.1.2--py310``.
 
@@ -62,7 +62,7 @@ def validate_manifest_outputs(outputs: Iterable[tuple[str, PkgBuildRef]]) -> Non
     """Check all rendered outputs before filtering out existing packages.
 
     The platform is the container build target, including for noarch packages.
-    Different hashes alone cannot distinguish variants in a shared tag.
+    Different hashes alone cannot distinguish variants in one multi-arch tag.
     """
     seen: dict[tuple[str, str, str, str, int], str] = {}
     for platform, pkg in outputs:
@@ -70,9 +70,9 @@ def validate_manifest_outputs(outputs: Iterable[tuple[str, PkgBuildRef]]) -> Non
         key = (platform, pkg.name, pkg.version, prefix, number)
         previous = seen.setdefault(key, pkg.build_string)
         if previous != pkg.build_string:
-            tag = f"{pkg.name}:{pkg.version}" + (f"--{prefix}" if prefix else "")
+            ref = f"{pkg.name}:{pkg.version}" + (f"--{prefix}" if prefix else "")
             raise UnsupportedBuildString(
-                f"Ambiguous container variants for {tag} on {platform} at build {number}: "
-                f"{previous} and {pkg.build_string} share the same tag. "
+                f"Ambiguous container variants for {ref} on {platform} at build {number}: "
+                f"{previous} and {pkg.build_string} share the same multi-arch tag. "
                 "Give coexisting variants distinct build-string prefixes."
             )

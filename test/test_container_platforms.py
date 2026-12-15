@@ -253,25 +253,79 @@ def test_test_package_passes_target_platform(monkeypatch, tmp_path):
     package.write_bytes(b"")
 
     commands = []
+
+    def record_run(cmd, **_kwargs):
+        commands.append(cmd)
+        return sp.CompletedProcess(cmd, 0)
+
     monkeypatch.setattr("conda_index.index.update_index", lambda _path: None)
     monkeypatch.setattr(pkg_test, "get_test_command", lambda _path: "true")
     monkeypatch.setattr(os.path, "exists", lambda path: True)
-    monkeypatch.setattr(
-        pkg_test,
-        "run",
-        lambda cmd, **_kwargs: commands.append(cmd),
-    )
+    monkeypatch.setattr(pkg_test, "run", record_run)
 
     pkg_test.build_and_test_mulled_image(
         package,
         target_platform=ContainerPlatform.LINUX_ARM64,
+        base_image="quay.io/bioconda/base-glibc-busybox-bash:3.1",
     )
 
-    assert commands
-    cmd = commands[0]
+    cmd = next(cmd for cmd in commands if cmd[0] == "mulled-build")
     assert cmd[0:2] == ["mulled-build", "build-and-test"]
     assert "--target-platform" in cmd
     assert cmd[cmd.index("--target-platform") + 1] == ContainerPlatform.LINUX_ARM64
+
+
+def test_test_package_prepulls_helper_images(monkeypatch, tmp_path):
+    package = tmp_path / "conda-bld" / PackageSubdir.LINUX_64 / "samtools-1.3-0.tar.bz2"
+    package.parent.mkdir(parents=True)
+    package.write_bytes(b"")
+
+    commands = []
+
+    def record_run(cmd, **_kwargs):
+        commands.append(cmd)
+        return sp.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("conda_index.index.update_index", lambda _path: None)
+    monkeypatch.setattr(pkg_test, "get_test_command", lambda _path: "true")
+    monkeypatch.setattr(os.path, "exists", lambda path: True)
+    monkeypatch.setattr(pkg_test, "run", record_run)
+
+    pkg_test.build_and_test_mulled_image(
+        package,
+        target_platform=ContainerPlatform.LINUX_ARM64,
+        base_image="quay.io/bioconda/base-glibc-busybox-bash:3.1",
+    )
+
+    pulls = [cmd for cmd in commands if cmd[:2] == ["docker", "pull"]]
+    assert {cmd[cmd.index("--platform") + 1] for cmd in pulls} == {
+        ContainerPlatform.LINUX_ARM64
+    }
+    refs = {cmd[-1] for cmd in pulls}
+    assert "quay.io/bioconda/base-glibc-busybox-bash:3.1" in refs
+    assert any("create-env" in ref for ref in refs)
+
+
+@pytest.mark.parametrize(
+    "configured,expected",
+    [(None, "1.44"), ("1.50", "1.50")],
+)
+def test_involucro_wrapper_sets_docker_api_version(
+    monkeypatch, tmp_path, configured, expected
+):
+    fake_involucro = tmp_path / "involucro"
+    fake_involucro.write_text("#!/bin/sh\nprintf '%s\\n' \"$DOCKER_API_VERSION\"\n")
+    fake_involucro.chmod(0o755)
+
+    if configured is None:
+        monkeypatch.delenv("DOCKER_API_VERSION", raising=False)
+    else:
+        monkeypatch.setenv("DOCKER_API_VERSION", configured)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    wrapper = Path(__file__).parents[1] / "bioconda_utils" / "involucro"
+    result = sp.run([str(wrapper)], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == expected
 
 
 def test_recipe_builder_build_image_passes_target_platform(monkeypatch, tmp_path):

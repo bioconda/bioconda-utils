@@ -10,6 +10,10 @@ format:
     pixi run shfmt -i 4 -w {{shell_scripts}}
 
 
+# Build and install bioconda-utils into the Pixi environment (no symlink).
+install:
+    pixi run install
+
 # Symlink the CLI into ~/.local/bin for global access.
 # This way the CLI can find its conda deps at runtime.
 global-install:

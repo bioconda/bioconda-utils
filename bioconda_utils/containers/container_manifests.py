@@ -1,4 +1,16 @@
-"""Publish canonical multi-platform manifests for mulled images."""
+"""Publish canonical multi-platform manifests for mulled images.
+
+Image identifiers in the container modules use this vocabulary:
+
+* ``ref``: a fully qualified image reference, such as
+  ``quay.io/biocontainers/samtools:1.24--h9dcdb79_1``.
+* ``tag``: only the part after the final colon (``1.24--h9dcdb79_1``).
+* ``canonical ref``: the ref for one exact conda build.
+* ``multi-arch ref``: the ref that carries the version/variant tag under
+  which a multi-architecture OCI index is published (``.../samtools:1.24``).
+* ``platform ref`` / ``staging ref``: the architecture-specific ref used
+  while assembling an index (``...:1.24--h9dcdb79_1-amd64``).
+"""
 
 from __future__ import annotations
 
@@ -18,6 +30,8 @@ from typing import Any
 from .._types import (
     ALL_CONTAINER_PLATFORMS,
     ContainerPlatform,
+    PkgBuildRef,
+    QuayUploadTarget,
     docker_platform_staging_suffix,
     normalize_container_platform,
 )
@@ -56,6 +70,11 @@ class ManifestDescriptor:
     source_ref: str
 
 
+def canonical_image_ref(image: PkgBuildRef, target: QuayUploadTarget) -> str:
+    """Return the Quay reference for an exact Conda build without a staging suffix."""
+    return f"quay.io/{target}/{image.name}:{image.version}--{image.build_string}"
+
+
 def platform_ref(canonical_ref: str, platform: ContainerPlatform) -> str:
     """Return the architecture-specific staging ref for a canonical image ref.
 
@@ -90,11 +109,11 @@ def _extract_variant_prefix(build_string: str) -> str:
 
 
 def multiarch_ref(canonical_ref: str) -> str:
-    """Return the platform-independent multi-arch tag for a canonical ref.
+    """Return the platform-independent multi-arch reference for a canonical ref.
 
     Strips the conda build hash from the tag, preserving version and any
-    variant prefix (e.g. ``py310``). The result is the tag under which a
-    multi-architecture OCI index should be published.
+    variant prefix (e.g. ``py310``). The resulting reference's tag is the
+    multi-arch tag under which a multi-architecture OCI index is published.
 
     Raises :class:`UnsupportedBuildString` for build strings that are not in
     the standard parseable form.
@@ -259,9 +278,10 @@ def _descriptor_platform(descriptor: dict[str, Any]) -> ContainerPlatform:
     )
 
 
-def _current_descriptors(
+def inspect_manifest(
     canonical_ref: str, creds: str | None
 ) -> dict[ContainerPlatform, str] | None:
+    """Return platform digests for a registry ref, or None if the ref is absent."""
     manifest = _inspect_raw(canonical_ref, creds)
     if manifest is None:
         return None
@@ -350,7 +370,7 @@ def _publish_manifest(
     """Publish the canonical mulled image ref as an OCI index.
 
     Even single-platform publishes use an index so canonical mulled refs have a
-    consistent media type. :func:`_current_descriptors` still accepts single
+    consistent media type. :func:`inspect_manifest` still accepts single
     image manifests when inspecting existing refs, because registry state may
     predate this convention or be created manually.
     """
@@ -384,6 +404,7 @@ def reconcile_manifest(
     platforms: Iterable[ContainerPlatform] = ALL_CONTAINER_PLATFORMS,
     *,
     creds: str | None = None,
+    expected_current: dict[ContainerPlatform, str] | None = None,
 ) -> bool:
     """Publish one canonical manifest from uploaded image records.
 
@@ -395,7 +416,10 @@ def reconcile_manifest(
     """
     requested = tuple(dict.fromkeys(platforms))
     record_map = {r.platform: r for r in records}
-    current = _current_descriptors(canonical_ref, creds)
+    current = inspect_manifest(canonical_ref, creds)
+
+    if expected_current is not None and (current or {}) != expected_current:
+        raise RuntimeError(f"Manifest changed during repair: {canonical_ref}")
 
     descriptors: list[ManifestDescriptor] = []
     for platform in requested:
@@ -427,7 +451,7 @@ def reconcile_manifest(
 
     _publish_manifest(canonical_ref, descriptors, creds=creds)
 
-    current = _current_descriptors(canonical_ref, creds)
+    current = inspect_manifest(canonical_ref, creds)
     if current != desired:
         raise RuntimeError(
             f"Manifest verification failed for {canonical_ref}: "
@@ -447,14 +471,13 @@ def reconcile_manifests(
     *,
     creds: str | None = None,
 ) -> tuple[int, int]:
-    """Reconcile exact build refs and shared multi-arch indexes.
+    """Reconcile exact build refs and multi-arch indexes.
 
     For each unique ``canonical_ref`` (exact conda build string), an OCI index
-    is published at that ref — this preserves the existing per-architecture
-    tags.
+    is published at that ref, preserving the previous exact-build behavior.
 
     Additionally, records are grouped by :func:`multiarch_ref`, which strips
-    the platform-specific build hash to produce a shared tag such as
+    the platform-specific build hash to produce a multi-arch tag such as
     ``samtools:1.24`` or ``htseq:2.1.2--py310``. A multi-architecture OCI index
     is published at each multi-arch ref, combining all available platforms.
     Variant matrices are handled correctly because different variants (e.g.
@@ -468,13 +491,13 @@ def reconcile_manifests(
     records = list(records)
     groups: dict[str, list[MulledImageRecord]] = {}
 
-    # Exact per-build-string tags (existing behavior, preserved as-is).
+    # Exact per-build-string refs (existing behavior, preserved as-is).
     for canonical_ref in sorted({record.canonical_ref for record in records}):
         groups[canonical_ref] = [
             record for record in records if record.canonical_ref == canonical_ref
         ]
 
-    # Multi-arch tags (new). Group records by their multiarch ref and add
+    # Multi-arch refs (new). Group records by their multi-arch ref and add
     # each group that isn't already covered by an exact canonical ref.
     multiarch_groups: dict[str, list[MulledImageRecord]] = {}
     for record in records:

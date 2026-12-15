@@ -1,5 +1,11 @@
 #! /bin/sh
 
+# go-dockerclient defaults platform-aware pulls to API 1.32, which newer
+# Docker daemons reject. Container builds require Docker Engine 25+ (API 1.44);
+# callers can override DOCKER_API_VERSION for compatible daemons.
+: "${DOCKER_API_VERSION:=1.44}"
+export DOCKER_API_VERSION
+
 exec involucro \
     -set POSTINSTALL='create-env --conda=: /usr/local' \
     "${@}"

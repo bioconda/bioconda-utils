@@ -37,7 +37,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.constructor import DuplicateKeyError
 
-from ._types import ALL_PACKAGE_SUBDIRS, PackageSubdir, ensure_list
+from ._types import PackageSubdir, ensure_list, normalize_additional_platforms
 from .aiopipe import EndProcessingItem
 from .conda.conda_build_bridge import jinja_silent_undef
 from .recipes import get_recipes
@@ -452,16 +452,8 @@ class Recipe:
     @property
     def additional_platforms(self) -> list[PackageSubdir]:
         """The extra.additional-platforms list normalized to PackageSubdir."""
-        if (
-            "extra" in self.meta
-            and self.meta["extra"]
-            and "additional-platforms" in self.meta["extra"]
-        ):
-            raw = self.meta["extra"]["additional-platforms"]
-            if isinstance(raw, list):
-                valid = set(ALL_PACKAGE_SUBDIRS)
-                return [PackageSubdir(p) for p in raw if p in valid]
-        return []
+        extra = self.meta.get("extra") or {}
+        return normalize_additional_platforms(extra.get("additional-platforms"))
 
     @property
     def name(self) -> str:
