@@ -1,5 +1,10 @@
 #! /bin/sh
 
+# go-dockerclient defaults platform-aware pulls to API 1.32, which newer
+# Docker daemons reject. Allow callers to override this.
+: "${DOCKER_API_VERSION:=1.44}"
+export DOCKER_API_VERSION
+
 exec involucro \
     -set POSTINSTALL='create-env --conda=: /usr/local' \
     "${@}"

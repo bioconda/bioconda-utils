@@ -306,6 +306,28 @@ def test_test_package_prepulls_helper_images(monkeypatch, tmp_path):
     assert any("create-env" in ref for ref in refs)
 
 
+@pytest.mark.parametrize(
+    "configured,expected",
+    [(None, "1.44"), ("1.50", "1.50")],
+)
+def test_involucro_wrapper_sets_docker_api_version(
+    monkeypatch, tmp_path, configured, expected
+):
+    fake_involucro = tmp_path / "involucro"
+    fake_involucro.write_text("#!/bin/sh\nprintf '%s\\n' \"$DOCKER_API_VERSION\"\n")
+    fake_involucro.chmod(0o755)
+
+    if configured is None:
+        monkeypatch.delenv("DOCKER_API_VERSION", raising=False)
+    else:
+        monkeypatch.setenv("DOCKER_API_VERSION", configured)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    wrapper = Path(__file__).parents[1] / "bioconda_utils" / "involucro"
+    result = sp.run([str(wrapper)], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == expected
+
+
 def test_recipe_builder_build_image_passes_target_platform(monkeypatch, tmp_path):
     commands = []
     builder = docker_utils.RecipeBuilder.__new__(docker_utils.RecipeBuilder)

@@ -486,14 +486,16 @@ def _ensure_local_images(
 ) -> None:
     """Pull the Docker-side helper images for *target_platform* before building.
 
-    mulled-build runs ``conda_image`` and ``base_image`` through involucro,
-    whose Docker client is pinned to API 1.32. Recent daemons reject those
-    pull requests outright, and involucro cannot select a non-native platform
-    variant when a single-platform copy of a multi-arch tag already exists
-    locally. Pulling explicitly with the docker CLI (which negotiates a modern
-    API and honors ``--platform``) avoids both problems. The pulls are
-    idempotent, and they point the local tag at the requested platform, so
-    repeated runs stay correct when the target platform changes.
+    mulled-build runs ``conda_image`` and ``base_image`` through involucro.
+    Involucro cannot recover when a local tag already points at an image for
+    another platform, because it does not recognize the daemon's
+    platform-mismatch error and aborts instead of pulling the target platform.
+    (The bundled involucro wrapper also sets ``DOCKER_API_VERSION`` so its
+    Docker client does not fall back to API 1.32 for platform-aware pulls.)
+    Pulling explicitly with the docker CLI (which negotiates a modern API and
+    honors ``--platform``) makes the local tag match the requested platform.
+    The pulls are idempotent, so repeated runs stay correct when the target
+    platform changes.
     """
     if base_image is None:
         base_image = DEFAULT_DEST_BASE_IMAGE
@@ -603,7 +605,8 @@ def build_and_test_mulled_image(
     env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env["PATH"]])
 
     # Helper images must exist locally for the target platform: involucro
-    # cannot pull them on recent Docker daemons (see _ensure_local_images).
+    # cannot recover from local images for the wrong platform (see
+    # _ensure_local_images).
     _ensure_local_images(
         conda_image, base_image, target_platform or native_container_platform()
     )
