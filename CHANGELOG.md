@@ -1,5 +1,18 @@
 # Changelog
 
+## [6.1.0](https://github.com/bioconda/bioconda-utils/compare/v6.0.0...v6.1.0) (2026-12-15)
+
+
+### Features
+
+* repair missing Bioconda container images and manifests ([#1185](https://github.com/bioconda/bioconda-utils/issues/1185)) ([cc5751d](https://github.com/bioconda/bioconda-utils/commit/cc5751db7eb2e10092b63e8f7f1a45706fef9acb))
+* validate build strings for multi-arch manifests ([#1172](https://github.com/bioconda/bioconda-utils/issues/1172)) ([c9f6ecf](https://github.com/bioconda/bioconda-utils/commit/c9f6ecfb682d12b7c11c68d1c6bec1c150ed2846))
+
+
+### Bug Fixes
+
+* **lint:** report misplaced ignore_run_exports ([#1184](https://github.com/bioconda/bioconda-utils/issues/1184)) ([86328d7](https://github.com/bioconda/bioconda-utils/commit/86328d7730b674b939ef824bbf319aeb4f238a88))
+
 ## [6.0.0](https://github.com/bioconda/bioconda-utils/compare/v5.4.4...v6.0.0) (2026-12-12)
 
 
