@@ -141,8 +141,11 @@ target amd64 and opt into arm64 via recipe metadata. The infrastructure package
 The newest build number wins independently for each platform and variant.
 Each exact conda build is published at its own image ref
 (`<name>:<version>--<build>`) and at a multi-arch ref (`<name>:<version>`,
-plus a variant prefix where relevant). Variants that must coexist on the same
-platform need distinct build-string prefixes. For example,
+plus a variant prefix where relevant). Exact-build refs are immutable; the
+multi-arch ref is a floating tag that moves to the newest build number when
+one appears (for example, adding `_1` moves `samtools:1.24` from `_0` to `_1`
+while `samtools:1.24--<old-hash>_0` stays available). Variants that must
+coexist on the same platform need distinct build-string prefixes. For example,
 `arrow21h1234567_0` and `arrow22h7654321_0` produce separate multi-arch tags.
 Changing only the hash gives both variants the same multi-arch tag.
 

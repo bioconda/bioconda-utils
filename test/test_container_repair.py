@@ -86,6 +86,8 @@ def test_repair_keeps_old_platform_and_is_idempotent(registry):
     assert job(mode=RepairMode.MANIFESTS_ONLY).run(records) == 0
     assert registry[multiarch_ref] == {AMD64: "new", ARM64: "arm"}
     assert registry[canonical_image_ref(new.build_ref, TARGET)] == {AMD64: "new"}
+    assert registry[canonical_image_ref(old.build_ref, TARGET)] == {AMD64: "old"}
+    assert registry[canonical_image_ref(arm.build_ref, TARGET)] == {ARM64: "arm"}
     second = job()
     assert second.run(records) == 0 and second.changed == 0
 
