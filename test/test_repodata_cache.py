@@ -238,6 +238,20 @@ def test_workers_share_metadata_freshness_and_refresh_cutoff(repository):
         assert pool.submit(worker_cache_policies).result(timeout=30) == (policy, policy)
 
 
+def test_configure_cache_can_skip_shard_configuration(monkeypatch, tmp_path):
+    shard_calls = []
+    monkeypatch.setattr(
+        ShardClient,
+        "configure_cache",
+        lambda *args, **kwargs: shard_calls.append((args, kwargs)),
+    )
+    policy = RepodataCachePolicy(max_age=3600)
+    RepoData.configure_cache(tmp_path, policy=policy, configure_shards=False)
+    assert shard_calls == []
+    assert RepoData.cache_policy == policy
+    assert RepoData.cache_dir == tmp_path.resolve()
+
+
 @pytest.mark.parametrize("contents", [b"not a database", None])
 def test_corrupt_disk_entry_is_replaced(repository, monkeypatch, caplog, contents):
     path = repository._cache_path(Channel("bioconda").repodata_url("noarch"))

@@ -182,11 +182,17 @@ class RepoData:
         *,
         refresh: bool = False,
         policy: RepodataCachePolicy | None = None,
+        configure_shards: bool = True,
     ) -> None:
-        """Choose a cache directory; None restores the platform/XDG default."""
+        """Choose a cache directory; None restores the platform/XDG default.
+
+        Set ``configure_shards=False`` when the caller configures
+        :class:`ShardClient` separately, as worker processes do.
+        """
         cls.cache_policy = policy or RepodataCachePolicy.for_run(refresh=refresh)
-        ShardClient.configure_cache(directory, policy=cls.cache_policy)
         cls.cache_dir = directory.resolve() if directory is not None else None
+        if configure_shards:
+            ShardClient.configure_cache(directory, policy=cls.cache_policy)
 
     @classmethod
     def get_cache_dir(cls) -> Path:
@@ -199,6 +205,10 @@ class RepoData:
 
     def _cache_path(self, url: str) -> Path:
         return self.get_cache_dir() / (sha256(url.encode()).hexdigest() + ".sqlite")
+
+    def _fresh_cache_connection(self, url: str) -> sqlite3.Connection | None:
+        """Open the cache for *url* if it is present and fresh."""
+        return self._open_fresh_cache(self._cache_path(url))
 
     def _open_fresh_cache(self, path: Path) -> sqlite3.Connection | None:
         """Open a fresh, valid cache for reading; the caller closes the connection.
@@ -390,8 +400,10 @@ class RepoData:
     @contextmanager
     def _open_query_repository(self, channel: Channel, subdir: Subdir, names):
         url = channel.repodata_url(subdir)
+        # A fresh full-repodata cache is reused before shards; both follow the
+        # same intentional eight-hour policy, so this prefers the cached view.
         if not channel.is_local:
-            connection = self._open_fresh_cache(self._cache_path(url))
+            connection = self._fresh_cache_connection(url)
             if connection is not None:
                 with closing(connection):
                     yield connection
@@ -424,7 +436,7 @@ class RepoData:
             url = channel.repodata_url(subdir)
             if channel.is_local:
                 continue
-            connection = self._open_fresh_cache(self._cache_path(url))
+            connection = self._fresh_cache_connection(url)
             if connection is None:
                 return False
             connection.close()
@@ -444,7 +456,7 @@ class RepoData:
             # Local channels are read afresh by queries; preloading is pointless.
             if channel.is_local:
                 continue
-            connection = self._open_fresh_cache(self._cache_path(url))
+            connection = self._fresh_cache_connection(url)
             if connection is not None:
                 connection.close()
                 continue

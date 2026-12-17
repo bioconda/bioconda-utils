@@ -75,7 +75,8 @@ def _initialize_worker(
     # parent threads/locks: both process pools use a fresh spawn context.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     RepoData.register_config(config)
-    RepoData.configure_cache(cache_dir, policy=cache_policy)
+    # Configure each cache once with the directory the parent selected.
+    RepoData.configure_cache(cache_dir, policy=cache_policy, configure_shards=False)
     ShardClient.configure_cache(shard_cache_dir, policy=cache_policy)
     set_max_threads(threads)
     root = logging.getLogger()

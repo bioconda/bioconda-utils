@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import fnmatch
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from pathlib import Path
 
 import rattler_build as rb
@@ -133,6 +133,27 @@ def load_meta_and_recipe_fast(
             return QueryableV1Recipe(path=recipe, recipe=rattler_dicts)
 
 
+def _recipe_build_system(
+    directory: Path, file_names: Collection[str] | None = None
+) -> BuildSystem | None:
+    """Return the build system of a recipe directory, or None if it has no recipe.
+
+    ``meta.yaml`` wins over ``recipe.yaml``. Pass ``file_names`` when the caller
+    already has a directory listing to avoid extra filesystem checks.
+    """
+    if file_names is not None:
+        if "meta.yaml" in file_names:
+            return CONDA
+        if "recipe.yaml" in file_names:
+            return RATTLER
+        return None
+    if (directory / "meta.yaml").is_file():
+        return CONDA
+    if (directory / "recipe.yaml").is_file():
+        return RATTLER
+    return None
+
+
 def get_recipes(
     recipe_folder: Path,
     package_patterns: Sequence[str] = ("*",),
@@ -172,12 +193,13 @@ def get_recipes(
                 if any(fnmatch.fnmatch(relative, pat) for pat in exclude_patterns):
                     meta_yaml_found_or_excluded = True
                     continue
-                if "meta.yaml" in file_names:
-                    meta_yaml_found_or_excluded = True
-                    yield RecipePath(path=dir_path, build_system=CONDA)
-                elif "recipe.yaml" in file_names:
-                    recipe_yaml_found_or_excluded = True
-                    yield RecipePath(path=dir_path, build_system=RATTLER)
+                build_system = _recipe_build_system(dir_path, file_names)
+                if build_system is not None:
+                    if build_system == CONDA:
+                        meta_yaml_found_or_excluded = True
+                    else:
+                        recipe_yaml_found_or_excluded = True
+                    yield RecipePath(path=dir_path, build_system=build_system)
             if (
                 not meta_yaml_found_or_excluded
                 and not recipe_yaml_found_or_excluded
@@ -225,7 +247,6 @@ def get_recipes_from_paths(
             for ancestor in (relative, *relative.parents)
         ):
             continue
-        if (path / "meta.yaml").is_file():
-            yield RecipePath(path=path, build_system=CONDA)
-        elif (path / "recipe.yaml").is_file():
-            yield RecipePath(path=path, build_system=RATTLER)
+        build_system = _recipe_build_system(path)
+        if build_system is not None:
+            yield RecipePath(path=path, build_system=build_system)

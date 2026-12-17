@@ -6,6 +6,9 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class RepodataCachePolicy:
+    #: Eight hours is the established full-repodata freshness policy and is
+    #: intentionally shared with mutable shard indexes; `--refresh-repodata`
+    #: forces newer metadata when needed.
     max_age: float = 8 * 60 * 60
     refresh_after: float | None = None
 

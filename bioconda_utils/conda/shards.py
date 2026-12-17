@@ -98,8 +98,9 @@ class ShardClient:
 
     cache_policy: ClassVar[RepodataCachePolicy] = RepodataCachePolicy()
     package_shard_cache_max_entries = 4096
-    #: Bound cold HTTP requests per repository; cached and shared shards do not
-    #: count. Large batches use full repodata instead (see the benchmark script).
+    #: Intentionally tuned cutoff: repositories needing fewer uncached shards use
+    #: shard downloads; at this many or more, fetch full repodata instead to bound
+    #: request counts. Cached/shared shards do not count; see the benchmark script.
     max_missing_shards = 128
     cache_dir: ClassVar[Path | None] = None
     _disk_cache_disabled: ClassVar[bool] = False
@@ -119,11 +120,14 @@ class ShardClient:
         cls.cache_policy = policy or RepodataCachePolicy.for_run(refresh=refresh)
 
     @classmethod
+    def _disk_cache_dir(cls) -> Path:
+        return (cls.cache_dir or get_cache_root()) / "shards-v1"
+
+    @classmethod
     def _disk_cache(cls) -> diskcache.Cache:
         # DiskCache publishes entries atomically across processes and bounds
         # disk usage (1 GiB by default). Store compressed bytes, not parsed objects.
-        directory = (cls.cache_dir or get_cache_root()) / "shards-v1"
-        return diskcache.Cache(directory)
+        return diskcache.Cache(cls._disk_cache_dir())
 
     @classmethod
     def _disk_cache_operation[Result](
@@ -154,13 +158,12 @@ class ShardClient:
             }:
                 raise
             cls._disk_cache_disabled = True
-            directory = (cls.cache_dir or get_cache_root()) / "shards-v1"
             logger.warning(
                 "Disabling shard disk cache %s for this process: %s. "
                 "Continuing with downloads and memory caching. "
                 "Check cache storage and permissions; if corrupt, remove this directory "
                 "only after all processes using it have stopped.",
-                directory,
+                cls._disk_cache_dir(),
                 exc,
             )
             return default
@@ -385,6 +388,7 @@ class ShardClient:
             raise ShardError(f"Failed to download package shards: {exc}") from exc
         now = datetime.datetime.now(datetime.UTC)
         failures: list[tuple[str, ShardError]] = []
+        successful: dict[str, bytes] = {}
         for (url, name), raw in zip(missing.items(), results, strict=True):
             try:
                 if isinstance(raw, Exception):
@@ -400,15 +404,26 @@ class ShardClient:
                 continue
             cls._package_shards_unavailable.pop(url, None)
             cls._remember_shard(url, records)
-            cls._disk_cache_operation(
-                lambda cache, url=url, raw=raw: cache.set(("shard", url), raw), False
-            )
+            successful[url] = raw
             records_by_url[url] = records
+        cls._store_disk_shards(successful)
         if failures:
             url, error = failures[0]
             raise ShardError(
                 f"{error} (URL: {url}; {len(failures)} package shards failed)"
             ) from error
+
+    @classmethod
+    def _store_disk_shards(cls, raw_by_url: Mapping[str, bytes]) -> None:
+        """Persist shard downloads in one cache operation."""
+        if not raw_by_url:
+            return
+
+        def store(cache: diskcache.Cache) -> None:
+            for url, raw in raw_by_url.items():
+                cache.set(("shard", url), raw)
+
+        cls._disk_cache_operation(store, None)
 
     @classmethod
     def _read_disk_shards(

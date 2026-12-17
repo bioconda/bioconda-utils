@@ -115,6 +115,18 @@ def test_git_selection_does_not_walk_or_glob(
     assert f"Processing {len(expected)} recipes" in caplog.text
 
 
+def test_meta_yaml_takes_precedence_for_both_discovery_paths(tmp_path):
+    root = tmp_path / "recipes"
+    both = root / "both"
+    both.mkdir(parents=True)
+    (both / "meta.yaml").write_text("package: {}\n")
+    (both / "recipe.yaml").write_text("package: {}\n")
+
+    expected = [RecipePath(path=both, build_system=CONDA)]
+    assert list(recipes.get_recipes(root)) == expected
+    assert list(recipes.get_recipes_from_paths(root, [both])) == expected
+
+
 def test_empty_git_range_does_not_discover_recipes(recipe_collection, monkeypatch):
     monkeypatch.setattr(cli, "get_recipes_to_build", lambda *args: [])
 
