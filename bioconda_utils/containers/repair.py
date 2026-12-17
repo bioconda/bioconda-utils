@@ -46,14 +46,16 @@ class RepairMode(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class RepairOptions:
-    since_ms: int
+    since_ms: int | None
     platforms: frozenset[ContainerPlatform] = REPAIR_PLATFORMS
     mode: RepairMode = RepairMode.ALL
     dry_run: bool = False
     use_existing_auth: bool = False
 
     def in_window(self, pkg: PackageRecord) -> bool:
-        return pkg.timestamp is not None and pkg.timestamp >= self.since_ms
+        return self.since_ms is None or (
+            pkg.timestamp is not None and pkg.timestamp >= self.since_ms
+        )
 
 
 @dataclass(frozen=True)

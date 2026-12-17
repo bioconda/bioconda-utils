@@ -113,7 +113,8 @@ bioconda-utils repair-containers --dry-run --package multiqc --since 90d
 ```
 
 The default window is seven days, measured from the Conda package timestamp.
-Repeat `--package` to restrict the scan. Use `--refresh-repodata` to bypass
+Pass `--since all` to scan packages regardless of build time. Repeat
+`--package` to restrict the scan. Use `--refresh-repodata` to bypass
 cached repository data. The command reads the embedded recipe from verified
 package downloads, so it needs no recipes checkout.
 

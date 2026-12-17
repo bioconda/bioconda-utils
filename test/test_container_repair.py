@@ -1,5 +1,6 @@
 """Repair policy with a simulated registry and published package artifacts."""
 
+import logging
 from dataclasses import replace
 from unittest.mock import Mock
 
@@ -303,6 +304,41 @@ def test_checksum_failure_prevents_build(monkeypatch, registry, tmp_path):
     with pytest.raises(ValueError, match="SHA256 mismatch"):
         repair.download_package(package(), tmp_path)
     assert not (tmp_path / "linux-64" / package().filename).exists()
+
+
+def test_repair_options_all_includes_packages_without_timestamp():
+    options = RepairOptions(since_ms=None)
+    assert options.in_window(package(timestamp=1))
+    assert options.in_window(package(timestamp=None))
+    assert not RepairOptions(since_ms=5).in_window(package(timestamp=None))
+
+
+@pytest.mark.parametrize(
+    "since,old_timestamp,expected_log,expected_groups",
+    [
+        (None, 1, "built in the last 7d", "0 groups"),
+        ("all", 1, "Scanning all packages regardless of build time", "1 groups"),
+        ("24h", 2_000_000_000_000, "built in the last 24h", "1 groups"),
+    ],
+)
+def test_cli_repair_window_logging_and_filtering(
+    monkeypatch, registry, caplog, since, old_timestamp, expected_log, expected_groups
+):
+    pkg = package()
+    registry[canonical_image_ref(pkg.build_ref, TARGET)] = {AMD64: "digest"}
+    discover = Mock(return_value=[replace(pkg, timestamp=old_timestamp)])
+    monkeypatch.setattr(RepoData, "get_packages", discover)
+    monkeypatch.setattr(RepoData, "config", None)
+    monkeypatch.setattr(cli, "_configure_caches", Mock())
+    monkeypatch.setattr(cli, "_setup_runtime", Mock())
+    args = ["repair-containers", "--dry-run", "--package", "example"]
+    if since is not None:
+        args.extend(["--since", since])
+    with caplog.at_level(logging.INFO):
+        result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    assert expected_log in caplog.text
+    assert expected_groups in caplog.text
 
 
 @pytest.mark.parametrize(
