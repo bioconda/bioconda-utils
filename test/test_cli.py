@@ -478,6 +478,8 @@ def test_recipe_selection_uses_range_base_and_ref(monkeypatch):
     calls = []
 
     class Repo:
+        recipes_folder = Path("recipes")
+
         def __init__(self, recipe_folder):
             assert recipe_folder == Path("recipes")
 
@@ -491,6 +493,25 @@ def test_recipe_selection_uses_range_base_and_ref(monkeypatch):
 
     assert result == [Path("recipes/example")]
     assert calls == [("feature", "main")]
+
+
+def test_recipe_selection_anchors_absolute_recipe_folder(monkeypatch, tmp_path):
+    recipe_folder = tmp_path / "recipes"
+
+    class Repo:
+        recipes_folder = Path("recipes")
+
+        def __init__(self, folder):
+            assert folder == recipe_folder
+
+        def get_recipes_to_build(self, ref, base):
+            return ["recipes/example"]
+
+    monkeypatch.setattr("bioconda_utils.githandler.BiocondaRepo", Repo)
+
+    result = cli.get_recipes_to_build(GitRange.parse("main...feature"), recipe_folder)
+
+    assert result == [recipe_folder / "example"]
 
 
 @pytest.mark.parametrize("filename", ["meta.yaml", "recipe.yaml"])

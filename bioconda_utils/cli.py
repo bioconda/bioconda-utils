@@ -392,8 +392,18 @@ def get_recipes_to_build(git_range: GitRange, recipe_folder: Path) -> list[Path]
     from .githandler import BiocondaRepo
 
     repo = BiocondaRepo(recipe_folder)
+    repo_recipes_folder = getattr(repo, "recipes_folder", Path("recipes"))
+
+    def anchor(recipe: Path) -> Path:
+        """Make git's repo-relative paths consistent with recipe_folder."""
+        try:
+            relative = recipe.relative_to(repo_recipes_folder)
+        except ValueError:
+            return recipe
+        return recipe_folder / relative
+
     return [
-        Path(recipe)
+        anchor(Path(recipe))
         for recipe in repo.get_recipes_to_build(git_range.ref, git_range.base)
     ]
 
