@@ -740,7 +740,10 @@ class Linter:
                         return
                     cache_checked = True
                 recipe = _recipe.Recipe.from_file(
-                    self.recipe_folder, path.path, return_exceptions=True
+                    self.recipe_folder,
+                    path.path,
+                    return_exceptions=True,
+                    set_original=False,
                 )
                 if isinstance(recipe, Exception):
                     # The ordinary lint pass reports recipe loading failures.
@@ -754,8 +757,16 @@ class Linter:
                                 for name in check.get_package_names_to_prefetch(recipe)
                                 if isinstance(name, str) and name
                             )
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    # Malformed metadata is diagnosed by the normal lint pass.
+                except Exception:
+                    # Prefetch is an optimization; malformed metadata and check
+                    # bugs are diagnosed by the ordinary lint pass.
+                    if self.nocatch:
+                        raise
+                    logger.warning(
+                        "Could not plan lint metadata for %s; checks will load it on demand",
+                        path.path,
+                        exc_info=True,
+                    )
                     continue
             if names:
                 try:

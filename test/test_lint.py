@@ -391,3 +391,36 @@ def test_failed_prefetch_leaves_normal_lint_checks_running(
         else "Metadata prefetch failed"
     )
     assert expected in caplog.text
+
+
+@pytest.mark.parametrize("nocatch", [False, True])
+def test_prefetch_hook_failure_is_best_effort(monkeypatch, tmp_path, caplog, nocatch):
+    from bioconda_utils.conda.repodata import RepoData
+
+    monkeypatch.setenv("LINT_SKIP", "")
+    monkeypatch.setattr(lint.LintCheck, "registry", [])
+
+    class broken_metadata_check(lint.LintCheck):
+        @classmethod
+        def get_package_names_to_prefetch(cls, recipe):
+            raise RuntimeError("unexpected planning failure")
+
+    monkeypatch.setattr(lint, "get_checks", lambda: [broken_metadata_check])
+    path = tmp_path / "example"
+    path.mkdir()
+    (path / "meta.yaml").write_text("package: {name: example, version: 1}\n")
+    monkeypatch.setattr(RepoData, "has_fresh_full_repodata", lambda self: False)
+    prefetched = []
+    monkeypatch.setattr(
+        RepoData, "prefetch", lambda self, names: prefetched.append(set(names))
+    )
+    linter = lint.Linter(Config(), tmp_path, nocatch=nocatch)
+
+    if nocatch:
+        with pytest.raises(RuntimeError, match="unexpected planning failure"):
+            linter.prefetch_repodata([RecipePath(path, CONDA)])
+    else:
+        linter.prefetch_repodata([RecipePath(path, CONDA)])
+        assert prefetched == []
+        assert "Could not plan lint metadata" in caplog.text
+        assert "unexpected planning failure" in caplog.text
