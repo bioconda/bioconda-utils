@@ -38,6 +38,7 @@ from .._types import (
 from ..build_string import parse_standard_build_string
 from ..support.subproc import run
 from . import oci
+from .quay import QuayRepository, ensure_quay_repository
 
 logger = logging.getLogger(__name__)
 
@@ -448,6 +449,8 @@ def reconcile_manifest(
     if current == desired:
         logger.info("Manifest already current: %s", canonical_ref)
         return False
+
+    ensure_quay_repository(QuayRepository.from_image_ref(canonical_ref))
 
     _publish_manifest(canonical_ref, descriptors, creds=creds)
 

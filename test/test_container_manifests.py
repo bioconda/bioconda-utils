@@ -14,6 +14,13 @@ from bioconda_utils.containers.container_manifests import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _skip_quay_visibility(monkeypatch):
+    monkeypatch.setattr(
+        container_manifests, "ensure_quay_repository", lambda *_args: None
+    )
+
+
 def test_platform_ref_uses_staging_suffix_for_every_architecture():
     canonical = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
     assert (
