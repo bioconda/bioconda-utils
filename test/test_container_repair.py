@@ -46,6 +46,11 @@ def test_canonical_image_ref():
     )
 
 
+@pytest.fixture(autouse=True)
+def _skip_quay_visibility(monkeypatch):
+    monkeypatch.setattr(manifests, "ensure_quay_repository", lambda *_args: None)
+
+
 @pytest.fixture
 def registry(monkeypatch):
     state = {}
