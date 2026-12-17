@@ -25,6 +25,12 @@ from bioconda_utils.conda.shards import ShardClient
 from bioconda_utils.support.caching import configure_cache_root
 
 
+def pack_msgpack(data):
+    packed = msgpack.packb(data)
+    assert packed is not None
+    return packed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--packages", type=int, default=2048)
@@ -59,7 +65,7 @@ def main():
         hashes[name] = f"{i:064x}"
         bodies[f"/channel/noarch/shards/{hashes[name]}.msgpack.zst"] = (
             zstandard.ZstdCompressor().compress(
-                msgpack.packb({"packages": records, "packages.conda": {}})
+                pack_msgpack({"packages": records, "packages.conda": {}})
             )
         )
     bodies["/channel/noarch/repodata.json"] = json.dumps(
@@ -70,7 +76,7 @@ def main():
     )
     bodies["/channel/noarch/repodata_shards.msgpack.zst"] = (
         zstandard.ZstdCompressor().compress(
-            msgpack.packb(
+            pack_msgpack(
                 {
                     "version": 1,
                     "info": {"shards_base_url": "./shards/"},

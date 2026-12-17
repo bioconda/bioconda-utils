@@ -201,7 +201,7 @@ def test_lint_prefetches_selected_names_before_checks(monkeypatch, tmp_path):
     monkeypatch.setattr(
         lint, "get_checks", lambda: [in_other_channels, cran_packages_to_conda_forge]
     )
-    events = []
+    events: list[set[str] | str] = []
     selected = []
     for directory, text in (
         ("first", "package: {name: real-package, version: 1}\n"),

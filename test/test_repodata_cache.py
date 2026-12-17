@@ -194,11 +194,14 @@ def test_fresh_full_repodata_requires_coverage_of_every_remote_repository(
     repository, monkeypatch, cache_state
 ):
     repository.get_cache_dir().mkdir(parents=True)
+    paths = []
     for channel, subdir in repository._repositories(
         repository.channels, repository.platforms
     ):
         path = repository._cache_path(channel.repodata_url(subdir))
         repository._write_cache(path, repodata(subdir=subdir))
+        paths.append(path)
+    path = paths[-1]
     # Damage the last repository to ensure partial coverage never skips prefetch.
     if cache_state == "missing":
         path.unlink()

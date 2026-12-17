@@ -96,7 +96,7 @@ def test_zstd_preferred_with_compressed_progress_and_disk_reuse(
     monkeypatch.setattr(progress_display, "download_task", track_download)
     monkeypatch.setattr(progress_display, "status", track_status)
     for _ in range(2):
-        assert repository.get_package_data("name") == ["compressed"]
+        assert repository.get_package_names() == ["compressed"]
     assert requests == [("/channel/noarch/repodata.json.zst", "identity")]
     assert sizes == [(len(compressed), len(compressed))]
     assert [status.split()[0] for status in statuses] == ["Decompressing", "Indexing"]
@@ -107,7 +107,7 @@ def test_missing_zstd_falls_back_to_json(server_repository):
     repository, bodies, requests, _channel = server_repository
     bodies["/channel/noarch/repodata.json"] = (200, metadata("plain"))
     for _ in range(2):
-        assert repository.get_package_data("name") == ["plain"]
+        assert repository.get_package_names() == ["plain"]
     assert [path for path, _encoding in requests] == [
         "/channel/noarch/repodata.json.zst",
         "/channel/noarch/repodata.json",
@@ -137,7 +137,7 @@ def test_bad_zstd_preserves_old_cache_without_falling_back(
     bodies["/channel/noarch/repodata.json"] = (200, metadata("plain"))
 
     with pytest.raises(zstandard.ZstdError):
-        repository.get_package_data("name")
+        repository.get_package_names()
 
     assert requests == [("/channel/noarch/repodata.json.zst", "identity")]
     assert path.read_bytes() == old_cache
@@ -151,7 +151,7 @@ def test_zstd_http_errors_are_not_treated_as_missing(server_repository):
     repository, bodies, requests, _channel = server_repository
     bodies["/channel/noarch/repodata.json.zst"] = (403, b"denied")
     with pytest.raises(aiohttp.ClientResponseError) as exc_info:
-        repository.get_package_data("name")
+        repository.get_package_names()
     assert exc_info.value.status == 403
     assert requests == [("/channel/noarch/repodata.json.zst", "identity")]
     assert not list(repository.get_cache_dir().glob("*.sqlite"))

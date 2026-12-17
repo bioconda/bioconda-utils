@@ -13,7 +13,7 @@ import msgpack
 import pytest
 import zstandard
 
-from bioconda_utils._types import Channel, Config, PackageSubdir
+from bioconda_utils._types import Channel, Config, PackageSubdir, Subdir
 from bioconda_utils.conda import fetch, repodata, shards
 from bioconda_utils.conda.fetch import FetchRequest
 from bioconda_utils.conda.repodata import PackageQuery, RepoData
@@ -24,7 +24,7 @@ from bioconda_utils.support.parallel import worker_pool
 
 def _worker_versions():
     RepoData.platforms = ["noarch"]
-    return RepoData().get_package_data("version", name="example")
+    return RepoData().get_package_versions(PackageQuery(names=("example",)))
 
 
 def _pack_shard(data):
@@ -33,7 +33,7 @@ def _pack_shard(data):
     return zstandard.ZstdCompressor().compress(packed)
 
 
-def index_url(repository, channel, subdir="noarch"):
+def index_url(repository, channel, subdir: Subdir = "noarch"):
     return ShardClient.shards_index_url(Channel(channel).repodata_url(subdir))
 
 
@@ -506,6 +506,7 @@ def test_sharded_metadata_accepts_complete_zstd_frames(kind, framing):
         if kind == "index"
         else {"packages": {"example.conda": record()}, "packages.conda": {}}
     )
+    assert payload is not None
     compressor = zstandard.ZstdCompressor(
         write_checksum=True, write_content_size=framing != "unknown-size"
     )
@@ -545,7 +546,9 @@ def test_incomplete_sharded_metadata_falls_back_without_caching(
     )
     payload = shards._unpack_msgpack_zst(bodies[bad_url])
     compressor = zstandard.ZstdCompressor(write_checksum=True)
-    compressed = compressor.compress(msgpack.packb(payload))
+    packed = msgpack.packb(payload)
+    assert packed is not None
+    compressed = compressor.compress(packed)
     bodies[bad_url] = (
         compressed[:-1]
         if suffix == "truncated-checksum"
@@ -554,8 +557,8 @@ def test_incomplete_sharded_metadata_falls_back_without_caching(
         else compressed + b"garbage"
     )
     loads = fallback(repository, monkeypatch, [record(version="full")])
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["full"]
     assert loads == [("high", "noarch")]
     assert bad_url in requests
@@ -571,8 +574,8 @@ def test_shard_indexes_follow_eight_hour_policy(sharded, cache_layer, age_hours)
     repository, bodies, requests = sharded
     set_index(repository, bodies, example="old")
     set_shard(repository, bodies, [record(version="old")], shard_hash="old")
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["old"]
     url = index_url(repository, "high")
     fetched_at = datetime.datetime.now(datetime.UTC) - datetime.timedelta(
@@ -592,8 +595,8 @@ def test_shard_indexes_follow_eight_hour_policy(sharded, cache_layer, age_hours)
 
     fresh = 0 <= age_hours < 8
     for _ in range(2):
-        assert repository.get_package_data(
-            "version", channels=Channel("high"), name="example"
+        assert repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["old" if fresh else "new"]
     assert requests.count(url) == (1 if fresh else 2)
 
@@ -606,8 +609,8 @@ def test_shards_persist_across_cache_configuration(sharded, tmp_path):
     set_shard(repository, bodies, [record()])
     for _ in range(2):
         RepoData.configure_cache()
-        assert repository.get_package_data(
-            "version", channels=Channel("high"), name="example"
+        assert repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["1"]
     assert len(requests) == 2
     assert (root / "shards-v1").is_dir()
@@ -618,8 +621,8 @@ def test_disk_index_refresh_reuses_unchanged_shards(sharded, refresh):
     repository, bodies, requests = sharded
     set_index(repository, bodies, example="hash")
     set_shard(repository, bodies, [record()])
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["1"]
     if not refresh:
         with ShardClient._disk_cache() as cache:
@@ -628,13 +631,13 @@ def test_disk_index_refresh_reuses_unchanged_shards(sharded, refresh):
     # The refreshed index selects a new shard alongside an unchanged one.
     set_index(repository, bodies, example="hash", other="new")
     set_shard(repository, bodies, [record(name="other", version="2")], shard_hash="new")
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name=["example", "other"]
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example", "other"))
     ) == ["1", "2"]
     # Refresh must not repeatedly invalidate the newly fetched index.
     ShardClient.clear_memory_caches()
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["1"]
     assert requests.count(index_url(repository, "high")) == 2
     assert sum(url.endswith("/hash.msgpack.zst") for url in requests) == 1
@@ -646,8 +649,8 @@ def test_corrupt_disk_entries_are_redownloaded(sharded, kind, caplog):
     repository, bodies, requests = sharded
     set_index(repository, bodies, example="hash")
     set_shard(repository, bodies, [record()])
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["1"]
     url = requests[0 if kind == "index-v2" else 1]
     with ShardClient._disk_cache() as cache:
@@ -658,8 +661,8 @@ def test_corrupt_disk_entries_are_redownloaded(sharded, kind, caplog):
         )
     for _ in range(2):
         ShardClient.clear_memory_caches()
-        assert repository.get_package_data(
-            "version", channels=Channel("high"), name="example"
+        assert repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["1"]
     assert requests.count(url) == 2
     assert len(requests) == 3
@@ -680,8 +683,8 @@ def test_corrupt_disk_database_disables_cache_without_losing_metadata(
     set_shard(repository, bodies, [record()])
 
     for _ in range(2):
-        assert repository.get_package_data(
-            "version", channels=Channel("high"), name="example"
+        assert repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["1"]
         # Clearing parsed metadata must not repeatedly reopen the broken cache.
         ShardClient.clear_memory_caches()
@@ -697,12 +700,12 @@ def test_corrupt_disk_database_disables_cache_without_losing_metadata(
     # Explicit reconfiguration allows a repaired or different cache to be used.
     healthy = tmp_path / "healthy-cache"
     ShardClient.configure_cache(healthy)
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["1"]
     ShardClient.clear_memory_caches()
-    assert repository.get_package_data(
-        "version", channels=Channel("high"), name="example"
+    assert repository.get_package_versions(
+        PackageQuery(channels=(Channel("high"),), names=("example",))
     ) == ["1"]
     assert len(requests) == 6
     assert (healthy / "shards-v1/cache.db").exists()
@@ -725,8 +728,8 @@ def test_disk_cache_storage_errors_preserve_results(
     set_index(repository, bodies, example="hash")
     set_shard(repository, bodies, [record()])
     if operation == "delete":
-        assert repository.get_package_data(
-            "version", channels=Channel("high"), name="example"
+        assert repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["1"]
         with ShardClient._disk_cache() as cache:
             cache.set(("shard", requests[-1]), b"corrupt")
@@ -743,8 +746,8 @@ def test_disk_cache_storage_errors_preserve_results(
 
     monkeypatch.setattr(diskcache.Cache, operation, fail_storage)
     for _ in range(2):
-        assert repository.get_package_data(
-            "version", channels=Channel("high"), name="example"
+        assert repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["1"]
 
     assert len(failures) == 1
@@ -767,7 +770,9 @@ def test_disabled_disk_cache_does_not_hide_metadata_failure(sharded, monkeypatch
     url = Channel("high").repodata_url("noarch")
     bodies[url + ".zst"] = OSError("repository unavailable")
     with pytest.raises(OSError, match="repository unavailable"):
-        repository.get_package_data("version", channels=Channel("high"), name="example")
+        repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
+        )
 
 
 @pytest.mark.parametrize(
@@ -786,7 +791,9 @@ def test_disk_cache_programming_errors_propagate(sharded, monkeypatch, error):
 
     monkeypatch.setattr(ShardClient, "_disk_cache", fail_cache)
     with pytest.raises(type(error), match=str(error)):
-        repository.get_package_data("version", channels=Channel("high"), name="example")
+        repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
+        )
 
 
 def test_explicit_cache_directory_isolated_from_other_caches(sharded, tmp_path):
@@ -795,8 +802,8 @@ def test_explicit_cache_directory_isolated_from_other_caches(sharded, tmp_path):
     set_shard(repository, bodies, [record()])
     for directory in (tmp_path / "first", tmp_path / "second", tmp_path / "first"):
         RepoData.configure_cache(directory)
-        assert repository.get_package_data(
-            "version", channels=Channel("high"), name="example"
+        assert repository.get_package_versions(
+            PackageQuery(channels=(Channel("high"),), names=("example",))
         ) == ["1"]
         assert (directory / "shards-v1").is_dir()
     assert len(requests) == 4
@@ -940,12 +947,12 @@ def test_http_shards_and_missing_index_fallback(monkeypatch):
                     "import sys\n"
                     "from pathlib import Path\n"
                     "from bioconda_utils._types import Channel, Config\n"
-                    "from bioconda_utils.conda.repodata import RepoData\n"
+                    "from bioconda_utils.conda.repodata import PackageQuery, RepoData\n"
                     "from bioconda_utils.support.caching import configure_cache_root\n"
                     "configure_cache_root(Path(sys.argv[2]))\n"
                     "RepoData.register_config(Config(channels=[Channel(sys.argv[1])]))\n"
                     "RepoData.platforms = ['noarch']\n"
-                    "assert RepoData().get_package_data('version', name='example') == ['sharded']\n"
+                    "assert RepoData().get_package_versions(PackageQuery(names=('example',))) == ['sharded']\n"
                 ),
                 f"http://127.0.0.1:{server.server_port}/high",
                 str(get_cache_root()),
@@ -1030,7 +1037,10 @@ def test_prefetch_threshold_is_per_repository_and_counts_distinct_urls(
     assert len(requests) == 3  # two indexes and the shared shard
     assert not any("/high/noarch/shards/" in url for url in requests)
     assert "2 uncached shards (threshold 2)" in caplog.text
-    assert repository.get_package_names(PackageQuery(names=("other",))) == ["other", "other"]
+    assert repository.get_package_names(PackageQuery(names=("other",))) == [
+        "other",
+        "other",
+    ]
     assert loads == [("high", "noarch")]
     assert len(requests) == 3
 
