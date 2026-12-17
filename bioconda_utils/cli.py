@@ -1917,7 +1917,7 @@ def repair_containers(
     since: Annotated[
         str,
         typer.Option(
-            help="Look back this many days or hours by package timestamp, e.g. 7d or 24h."
+            help="Look back this many days or hours by package timestamp, e.g. 7d or 24h. Use 'all' for no time limit."
         ),
     ] = "7d",
     platform: Annotated[
@@ -1953,6 +1953,7 @@ def repair_containers(
     --images-only with each runner's --platform, then --manifests-only once.
     """
     import time
+    from datetime import UTC, datetime
 
     from .conda.repodata import PackageQuery, RepoData
     from .containers import container_manifests
@@ -1968,16 +1969,30 @@ def repair_containers(
         raise typer.BadParameter(
             "--images-only and --manifests-only are mutually exclusive"
         )
-    match = re.fullmatch(r"([1-9][0-9]*)([dh])", since)
-    if not match:
-        raise typer.BadParameter(
-            "Expected a positive duration such as 7d or 24h", param_hint="--since"
+    cutoff: int | None
+    if since == "all":
+        cutoff = None
+    else:
+        match = re.fullmatch(r"([1-9][0-9]*)([dh])", since)
+        if not match:
+            raise typer.BadParameter(
+                "Expected a positive duration such as 7d or 24h, or 'all'",
+                param_hint="--since",
+            )
+        cutoff = (
+            int(time.time() * 1000)
+            - int(match[1]) * {"d": 86400000, "h": 3600000}[match[2]]
         )
-    cutoff = (
-        int(time.time() * 1000)
-        - int(match[1]) * {"d": 86400000, "h": 3600000}[match[2]]
-    )
     _setup_runtime(loglevel, logfile, logfile_level)
+    if cutoff is None:
+        logger.info("Scanning all packages regardless of build time")
+    else:
+        cutoff_time = datetime.fromtimestamp(cutoff / 1000, tz=UTC)
+        logger.info(
+            "Scanning packages built in the last %s (since %s UTC)",
+            since,
+            cutoff_time.strftime("%Y-%m-%d %H:%M"),
+        )
     _configure_caches(cache, refresh_repodata)
     try:
         creds = (
