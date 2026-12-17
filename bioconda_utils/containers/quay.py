@@ -43,10 +43,17 @@ _checked_quay_repositories: set[QuayRepository] = set()
 
 
 def _give_up_quay_retry(exc: Exception) -> bool:
-    if not isinstance(exc, requests.HTTPError) or exc.response is None:
-        return False
-    status = exc.response.status_code
-    return status not in (408, 429) and status < 500
+    """Return whether backoff should stop retrying a Quay API failure.
+
+    Retry transient network failures and HTTP 408/429/5xx responses; surface
+    permanent client errors such as bad credentials or invalid URLs immediately.
+    """
+    if isinstance(exc, requests.HTTPError):
+        if exc.response is None:
+            return False
+        status = exc.response.status_code
+        return not (status in (408, 429) or status >= 500)
+    return not isinstance(exc, (requests.ConnectionError, requests.Timeout))
 
 
 @backoff.on_exception(

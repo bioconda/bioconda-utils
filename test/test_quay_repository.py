@@ -2,6 +2,7 @@ import logging
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from bioconda_utils._types import ContainerPlatform, QuayUploadTarget
 from bioconda_utils.containers import container_manifests, quay
@@ -15,6 +16,38 @@ def _clear_quay_repository_cache():
     quay._checked_quay_repositories.clear()
     yield
     quay._checked_quay_repositories.clear()
+
+
+@pytest.mark.parametrize(
+    ("exc", "give_up"),
+    [
+        (requests.ConnectionError("network"), False),
+        (requests.Timeout("slow"), False),
+        (requests.exceptions.InvalidURL("bad"), True),
+        (
+            requests.HTTPError(response=Mock(status_code=408)),
+            False,
+        ),
+        (
+            requests.HTTPError(response=Mock(status_code=429)),
+            False,
+        ),
+        (
+            requests.HTTPError(response=Mock(status_code=503)),
+            False,
+        ),
+        (
+            requests.HTTPError(response=Mock(status_code=401)),
+            True,
+        ),
+        (
+            requests.HTTPError(response=Mock(status_code=404)),
+            True,
+        ),
+    ],
+)
+def test_give_up_quay_retry(exc, give_up):
+    assert quay._give_up_quay_retry(exc) is give_up
 
 
 def test_quay_repository_from_image_ref_and_api_url():
