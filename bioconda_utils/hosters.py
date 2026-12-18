@@ -923,4 +923,14 @@ class GitlabTag(OrderedHTMLHoster):
     ]
 
 
+class CodebergTag(OrderedHTMLHoster):
+    """Tag based releases hosted at codeberg.org"""
+
+    account_pattern = r"(?P<account>[-.\w]+)"
+    project_pattern = r"(?P<project>[-.\w]+)"
+    link_pattern = r"/{account}/{project}/archive/{version}{ext}"
+    url_pattern = r"codeberg\.org{link}"
+    releases_formats: ClassVar = ["https://codeberg.org/{account}/{project}/tags"]
+
+
 logger.info("Hosters loaded: %s", [h.__name__ for h in Hoster.hoster_types])
