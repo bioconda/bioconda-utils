@@ -1,5 +1,13 @@
 # Changelog
 
+## [6.1.1](https://github.com/bioconda/bioconda-utils/compare/v6.1.0...v6.1.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* clarify repair-containers time window ([#1191](https://github.com/bioconda/bioconda-utils/issues/1191)) ([6ad26ab](https://github.com/bioconda/bioconda-utils/commit/6ad26ab0cef9065efd08f8265880050bb0fe3f80))
+* ensure Quay repositories are public before publishing manifests ([#1190](https://github.com/bioconda/bioconda-utils/issues/1190)) ([8448c1e](https://github.com/bioconda/bioconda-utils/commit/8448c1ebf4ee6540723ce7af2c692d3c774af6be))
+
 ## [6.1.0](https://github.com/bioconda/bioconda-utils/compare/v6.0.0...v6.1.0) (2026-12-15)
 
 
