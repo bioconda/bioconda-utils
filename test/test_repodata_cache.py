@@ -10,6 +10,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+import zstandard
 
 from bioconda_utils._types import (
     Channel,
@@ -18,6 +19,7 @@ from bioconda_utils._types import (
     PkgBuildRef,
     RepodataRecord,
 )
+from bioconda_utils.conda.cache import RepodataCachePolicy
 from bioconda_utils.conda.repodata import PackageQuery, RepoData
 from bioconda_utils.conda.shards import ShardClient
 from bioconda_utils.support.parallel import worker_pool
@@ -52,30 +54,10 @@ def repository(monkeypatch):
     monkeypatch.setattr(RepoData, "platforms", ["linux-64", "noarch"])
     monkeypatch.setattr(
         ShardClient,
-        "get_repository_shards",
+        "try_get_package_records",
         lambda channel, subdir, names, repodata_url: None,
     )
     return RepoData()
-
-
-@pytest.mark.parametrize(
-    "channel, expected_base",
-    [
-        ("bioconda", "https://conda.anaconda.org/bioconda"),
-        ("conda-forge/label/dev", "https://conda.anaconda.org/conda-forge/label/dev"),
-        ("defaults", "https://repo.anaconda.com/pkgs/main"),
-        ("http://example.org/channel/", "http://example.org/channel"),
-        (
-            "https://example.org/channel/label/dev",
-            "https://example.org/channel/label/dev",
-        ),
-        ("file:///tmp/channel/", "file:///tmp/channel"),
-    ],
-)
-def test_channel_repodata_urls(channel, expected_base):
-    assert RepoData()._make_repodata_url(Channel(channel), "noarch") == (
-        f"{expected_base}/noarch/repodata.json"
-    )
 
 
 def test_explicit_http_channel_downloads_and_reuses_cache(repository, monkeypatch):
@@ -85,6 +67,8 @@ def test_explicit_http_channel_downloads_and_reuses_cache(repository, monkeypatc
         def do_GET(self):
             requests.append(self.path)
             body = repodata()
+            if self.path.endswith(".zst"):
+                body = zstandard.ZstdCompressor().compress(body)
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -103,7 +87,7 @@ def test_explicit_http_channel_downloads_and_reuses_cache(repository, monkeypatc
             assert RepoData().get_package_names(
                 PackageQuery(channels=(channel,), subdirs=("noarch",))
             ) == ["example"]
-        assert requests == ["/mirror/bioconda/noarch/repodata.json"]
+        assert requests == ["/mirror/bioconda/noarch/repodata.json.zst"]
         assert len(list(repository.get_cache_dir().glob("*.sqlite"))) == 1
     finally:
         server.shutdown()
@@ -186,11 +170,9 @@ def test_invalid_records_fail_the_repository_load(repository, monkeypatch):
     assert not list(repository.get_cache_dir().glob("*.sqlite"))
 
 
-@pytest.mark.parametrize("age", [9 * 3600, -3600])
-def test_expired_or_future_entries_are_refreshed(repository, monkeypatch, age):
-    path = repository._cache_path(
-        repository._make_repodata_url(Channel("bioconda"), "noarch")
-    )
+@pytest.mark.parametrize("age", [3600, 7 * 3600, 8 * 3600, 9 * 3600, -3600])
+def test_full_repodata_follows_eight_hour_policy(repository, monkeypatch, age):
+    path = repository._cache_path(Channel("bioconda").repodata_url("noarch"))
     path.parent.mkdir()
     repository._write_cache(path, repodata(name="old"), fetched_at=time.time() - age)
     monkeypatch.setattr(
@@ -198,14 +180,81 @@ def test_expired_or_future_entries_are_refreshed(repository, monkeypatch, age):
     )
     assert repository.get_package_names(
         PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
-    ) == ["fresh"]
+    ) == ["old" if 0 <= age < 8 * 3600 else "fresh"]
+
+
+def worker_cache_policies():
+    return RepoData.cache_policy, ShardClient.cache_policy
+
+
+@pytest.mark.parametrize(
+    "cache_state", ["fresh", "missing", "expired", "corrupt", "refresh"]
+)
+def test_fresh_full_repodata_requires_coverage_of_every_remote_repository(
+    repository, monkeypatch, cache_state
+):
+    repository.get_cache_dir().mkdir(parents=True)
+    paths = []
+    for channel, subdir in repository._repositories(
+        repository.channels, repository.platforms
+    ):
+        path = repository._cache_path(channel.repodata_url(subdir))
+        repository._write_cache(path, repodata(subdir=subdir))
+        paths.append(path)
+    path = paths[-1]
+    # Damage the last repository to ensure partial coverage never skips prefetch.
+    if cache_state == "missing":
+        path.unlink()
+    elif cache_state == "expired":
+        repository._write_cache(path, repodata(subdir=subdir), fetched_at=0)
+    elif cache_state == "corrupt":
+        path.write_bytes(b"broken SQLite cache")
+    elif cache_state == "refresh":
+        RepoData.configure_cache(repository.get_cache_dir(), refresh=True)
+
+    def forbid_download(*args):
+        pytest.fail("Inspecting cache coverage must not download metadata")
+
+    monkeypatch.setattr(repository, "_download_repository", forbid_download)
+    assert repository.has_fresh_full_repodata() == (cache_state == "fresh")
+
+
+def test_full_repodata_coverage_does_not_require_local_channels(
+    repository, monkeypatch
+):
+    monkeypatch.setattr(RepoData, "config", Config(channels=[Channel("file:///local")]))
+
+    def forbid_cache_read(*args):
+        pytest.fail("Local channels must not inspect persistent metadata")
+
+    monkeypatch.setattr(repository, "_open_fresh_cache", forbid_cache_read)
+    assert repository.has_fresh_full_repodata()
+
+
+def test_workers_share_metadata_freshness_and_refresh_cutoff(repository):
+    policy = RepodataCachePolicy(max_age=3600, refresh_after=time.time())
+    RepoData.configure_cache(repository.get_cache_dir(), policy=policy)
+    with worker_pool(1) as pool:
+        assert pool.submit(worker_cache_policies).result(timeout=30) == (policy, policy)
+
+
+def test_configure_cache_can_skip_shard_configuration(monkeypatch, tmp_path):
+    shard_calls = []
+    monkeypatch.setattr(
+        ShardClient,
+        "configure_cache",
+        lambda *args, **kwargs: shard_calls.append((args, kwargs)),
+    )
+    policy = RepodataCachePolicy(max_age=3600)
+    RepoData.configure_cache(tmp_path, policy=policy, configure_shards=False)
+    assert shard_calls == []
+    assert RepoData.cache_policy == policy
+    assert RepoData.cache_dir == tmp_path.resolve()
 
 
 @pytest.mark.parametrize("contents", [b"not a database", None])
 def test_corrupt_disk_entry_is_replaced(repository, monkeypatch, caplog, contents):
-    path = repository._cache_path(
-        repository._make_repodata_url(Channel("bioconda"), "noarch")
-    )
+    path = repository._cache_path(Channel("bioconda").repodata_url("noarch"))
     path.parent.mkdir()
     if contents is None:
         with closing(sqlite3.connect(path)) as connection:
@@ -244,16 +293,13 @@ def test_cache_identity_includes_repository_url(repository, monkeypatch):
     assert repository.get_package_names(
         PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
     ) == ["first"]
-    monkeypatch.setattr(
-        repository,
-        "REPODATA_URL",
-        "https://other.example/{channel}/{subdir}/repodata.json",
-    )
+    mirror = Channel("https://other.example/bioconda")
+    monkeypatch.setattr(RepoData, "config", Config(channels=[mirror]))
     monkeypatch.setattr(
         repository, "_download_repository", lambda *_args: repodata(name="second")
     )
     assert repository.get_package_names(
-        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
+        PackageQuery(channels=(mirror,), subdirs=("noarch",))
     ) == ["second"]
 
 
@@ -296,9 +342,10 @@ def test_local_channels_are_always_read_fresh(repository, monkeypatch, tmp_path)
 
 def query_repository(base_url):
     """Spawn-picklable worker using the real HTTP downloader and disk cache."""
-    RepoData.REPODATA_URL = base_url + "/{channel}/{subdir}/repodata.json"
+    channel = Channel(f"{base_url}/bioconda")
+    RepoData.register_config(Config(channels=[channel]))
     return RepoData().get_package_names(
-        PackageQuery(channels=(Channel("bioconda"),), subdirs=("noarch",))
+        PackageQuery(channels=(channel,), subdirs=("noarch",))
     )
 
 
@@ -323,6 +370,8 @@ def test_concurrent_spawned_workers_download_repository_once(repository):
                     },
                 }
             ).encode()
+            if self.path.endswith(".zst"):
+                body = zstandard.ZstdCompressor().compress(body)
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -345,7 +394,7 @@ def test_concurrent_spawned_workers_download_repository_once(repository):
         # An independent process pool reuses the persisted entry, too.
         with worker_pool(1) as pool:
             assert pool.submit(query_repository, url).result(timeout=30) == ["example"]
-        assert requests == ["/bioconda/noarch/repodata.json"]
+        assert requests == ["/bioconda/noarch/repodata.json.zst"]
         # A refresh cutoff is shared with workers, and only one worker refreshes
         # the still-fresh disk entry for this run.
         RepoData.configure_cache(repository.get_cache_dir(), refresh=True)
@@ -355,7 +404,7 @@ def test_concurrent_spawned_workers_download_repository_once(repository):
                 ["example"],
                 ["example"],
             ]
-        assert requests == ["/bioconda/noarch/repodata.json"] * 2
+        assert requests == ["/bioconda/noarch/repodata.json.zst"] * 2
     finally:
         server.shutdown()
         server.server_close()
@@ -403,9 +452,7 @@ def test_cache_lock_is_released_when_worker_dies(tmp_path):
 
 
 def test_failed_refresh_preserves_previous_cache(repository, monkeypatch):
-    path = repository._cache_path(
-        repository._make_repodata_url(Channel("bioconda"), "noarch")
-    )
+    path = repository._cache_path(Channel("bioconda").repodata_url("noarch"))
     path.parent.mkdir()
     repository._write_cache(path, repodata(name="previous"))
 
@@ -418,7 +465,7 @@ def test_failed_refresh_preserves_previous_cache(repository, monkeypatch):
     )
     with pytest.raises(OSError, match="interrupted write"):
         repository._write_cache(path, repodata(name="new"))
-    with closing(repository._read_cache(path)) as connection:
+    with closing(repository._open_fresh_cache(path)) as connection:
         assert connection.execute("SELECT name FROM packages").fetchall() == [
             ("previous",)
         ]
@@ -426,14 +473,12 @@ def test_failed_refresh_preserves_previous_cache(repository, monkeypatch):
 
 
 def test_refresh_keeps_active_readers_consistent(repository):
-    path = repository._cache_path(
-        repository._make_repodata_url(Channel("bioconda"), "noarch")
-    )
+    path = repository._cache_path(Channel("bioconda").repodata_url("noarch"))
     path.parent.mkdir()
     repository._write_cache(path, repodata(name="old"))
-    with closing(repository._read_cache(path)) as old:
+    with closing(repository._open_fresh_cache(path)) as old:
         repository._write_cache(path, repodata(name="new"))
-        with closing(repository._read_cache(path)) as new:
+        with closing(repository._open_fresh_cache(path)) as new:
             assert old.execute("SELECT name FROM packages").fetchall() == [("old",)]
             assert new.execute("SELECT name FROM packages").fetchall() == [("new",)]
 

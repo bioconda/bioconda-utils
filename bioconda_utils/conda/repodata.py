@@ -37,11 +37,12 @@ from .._types import (
     PkgBuildRef,
     RepodataRecord,
     Subdir,
-    container_platform_to_package_subdir,
     native_container_platform,
-    parse_repodata_record,
 )
 from ..support.caching import file_lock, get_cache_root, memoize
+from ..support.logsetup import progress_display
+from .cache import RepodataCachePolicy
+from .compression import decompress_zstd
 from .fetch import FetchRequest, fetch
 from .shards import ShardClient
 
@@ -162,19 +163,13 @@ class RepoData:
 
     """
 
-    REPODATA_URL = "https://conda.anaconda.org/{channel}/{subdir}/repodata.json"
-    REPODATA_DEFAULTS_URL = "https://repo.anaconda.com/pkgs/main/{subdir}/repodata.json"
-
     #: Conda repodata subdirs loaded by default.
     platforms: ClassVar[list[Subdir]] = [*ALL_PACKAGE_SUBDIRS, "noarch"]
     # config object
     config: ClassVar[Config | None] = None
 
     cache_dir: ClassVar[Path | None] = None
-    refresh_after: ClassVar[datetime.datetime | None] = None
-
-    #: Repository lifetime; no full-table in-memory cache is kept.
-    cache_timeout: ClassVar[float] = 60 * 60 * 8
+    cache_policy: ClassVar[RepodataCachePolicy] = RepodataCachePolicy()
 
     @classmethod
     def register_config(cls, config: Config) -> None:
@@ -182,12 +177,22 @@ class RepoData:
 
     @classmethod
     def configure_cache(
-        cls, directory: Path | None = None, *, refresh: bool = False
+        cls,
+        directory: Path | None = None,
+        *,
+        refresh: bool = False,
+        policy: RepodataCachePolicy | None = None,
+        configure_shards: bool = True,
     ) -> None:
-        """Choose a cache directory; None restores the platform/XDG default."""
-        ShardClient.clear_caches()
+        """Choose a cache directory; None restores the platform/XDG default.
+
+        Set ``configure_shards=False`` when the caller configures
+        :class:`ShardClient` separately, as worker processes do.
+        """
+        cls.cache_policy = policy or RepodataCachePolicy.for_run(refresh=refresh)
         cls.cache_dir = directory.resolve() if directory is not None else None
-        cls.refresh_after = datetime.datetime.now(datetime.UTC) if refresh else None
+        if configure_shards:
+            ShardClient.configure_cache(directory, policy=cls.cache_policy)
 
     @classmethod
     def get_cache_dir(cls) -> Path:
@@ -201,14 +206,15 @@ class RepoData:
     def _cache_path(self, url: str) -> Path:
         return self.get_cache_dir() / (sha256(url.encode()).hexdigest() + ".sqlite")
 
-    def _is_fresh(self, fetched_at: float) -> bool:
-        now = datetime.datetime.now(datetime.UTC).timestamp()
-        return 0 <= now - fetched_at < self.cache_timeout and (
-            self.refresh_after is None or fetched_at >= self.refresh_after.timestamp()
-        )
+    def _fresh_cache_connection(self, url: str) -> sqlite3.Connection | None:
+        """Open the cache for *url* if it is present and fresh."""
+        return self._open_fresh_cache(self._cache_path(url))
 
-    def _read_cache(self, path: Path) -> sqlite3.Connection | None:
-        """Open a fresh database without deserializing its package records."""
+    def _open_fresh_cache(self, path: Path) -> sqlite3.Connection | None:
+        """Open a fresh, valid cache for reading; the caller closes the connection.
+
+        Return None if the cache is absent, expired, or invalid.
+        """
         if not path.exists():
             return None
         connection = None
@@ -224,7 +230,7 @@ class RepoData:
             connection.execute(
                 "SELECT name, version, build, build_number, depends, filename, sha256, timestamp FROM packages LIMIT 0"
             )
-            if self._is_fresh(fetched_at):
+            if self.cache_policy.is_fresh(fetched_at):
                 return connection
         except (sqlite3.DatabaseError, TypeError, IndexError):
             logger.warning("Ignoring unreadable repodata cache %s", path)
@@ -253,7 +259,7 @@ class RepoData:
     ) -> Iterator[RepodataRecord]:
         for filename, raw_record in packages.items():
             try:
-                yield parse_repodata_record(raw_record, filename=filename)
+                yield RepodataRecord.from_repodata(raw_record, filename=filename)
             except TypeError as exc:
                 raise ValueError(
                     f"Invalid package record {filename!r} in {subdir} repodata: {exc}"
@@ -321,7 +327,23 @@ class RepoData:
             temporary.with_name(temporary.name + "-journal").unlink(missing_ok=True)
 
     def _download_repository(self, channel: Channel, subdir: Subdir) -> bytes:
-        url = self._make_repodata_url(channel, subdir)
+        url = channel.repodata_url(subdir)
+        if not channel.is_local:
+            [raw] = fetch(
+                [
+                    FetchRequest(
+                        url + ".zst",
+                        f"{channel}/{subdir} repodata.json.zst",
+                        "identity",
+                    )
+                ],
+                allow_404=True,
+            )
+            if raw is not None:
+                with progress_display.status(
+                    f"Decompressing repodata for {channel}/{subdir}"
+                ):
+                    return decompress_zstd(raw)
         return fetch([FetchRequest(url, f"{channel}/{subdir}")])[0]
 
     def _repositories(
@@ -337,8 +359,8 @@ class RepoData:
 
     @contextmanager
     def _open_repository(self, channel: Channel, subdir: Subdir):
-        url = self._make_repodata_url(channel, subdir)
-        if url.startswith("file://"):
+        url = channel.repodata_url(subdir)
+        if channel.is_local:
             with closing(sqlite3.connect(":memory:")) as connection:
                 self._populate_database(
                     connection,
@@ -348,7 +370,7 @@ class RepoData:
                 yield connection
             return
         path = self._cache_path(url)
-        connection = self._read_cache(path)
+        connection = self._open_fresh_cache(path)
         if connection is None:
             path.parent.mkdir(parents=True, exist_ok=True)
             # Hold only one repository lock at a time. A refresh builds one
@@ -357,14 +379,19 @@ class RepoData:
                 file_lock(path.with_suffix(".lock")),
                 file_lock(path.parent / "refresh.lock"),
             ):
-                connection = self._read_cache(path)
+                connection = self._open_fresh_cache(path)
                 if connection is None:
                     # The refresh lock excludes every active builder. Recover
                     # temporary files left by SIGKILL without touching other files.
                     for abandoned in path.parent.glob(".repodata-*.tmp*"):
                         abandoned.unlink(missing_ok=True)
-                    self._write_cache(path, self._download_repository(channel, subdir))
-                    connection = self._read_cache(path)
+                    raw = self._download_repository(channel, subdir)
+                    with progress_display.status(
+                        f"Indexing repodata for {channel}/{subdir}"
+                    ):
+                        self._write_cache(path, raw)
+                    del raw
+                    connection = self._open_fresh_cache(path)
                     if connection is None:
                         raise RuntimeError(f"New repodata cache is invalid: {path}")
         with closing(connection):
@@ -372,11 +399,18 @@ class RepoData:
 
     @contextmanager
     def _open_query_repository(self, channel: Channel, subdir: Subdir, names):
+        url = channel.repodata_url(subdir)
+        # A fresh full-repodata cache is reused before shards; both follow the
+        # same intentional eight-hour policy, so this prefers the cached view.
+        if not channel.is_local:
+            connection = self._fresh_cache_connection(url)
+            if connection is not None:
+                with closing(connection):
+                    yield connection
+                return
         records = None
         if names is not None:
-            records = ShardClient.get_repository_shards(
-                channel, subdir, names, self._make_repodata_url(channel, subdir)
-            )
+            records = ShardClient.try_get_package_records(channel, subdir, names, url)
         if records is None:
             with self._open_repository(channel, subdir) as connection:
                 yield connection
@@ -392,21 +426,49 @@ class RepoData:
             )
             yield connection
 
-    def _make_repodata_url(self, channel: Channel, subdir: Subdir) -> str:
-        if channel.startswith(("http://", "https://", "file://")):
-            return f"{channel}/{subdir}/repodata.json"
-        if channel == "defaults":
-            # caveat: this only gets defaults main, not 'free', 'r' or 'pro'
-            url_template = self.REPODATA_DEFAULTS_URL
-        else:
-            url_template = self.REPODATA_URL
-        return url_template.format(channel=channel, subdir=subdir)
+    def has_fresh_full_repodata(self) -> bool:
+        """Whether all configured remote repositories have fresh full repodata.
+
+        Call before collecting package names to avoid recipe parsing when
+        every subsequent query can already use a fresh full repository.
+        """
+        for channel, subdir in self._repositories(self.channels, self.platforms):
+            url = channel.repodata_url(subdir)
+            if channel.is_local:
+                continue
+            connection = self._fresh_cache_connection(url)
+            if connection is None:
+                return False
+            connection.close()
+        return True
+
+    def prefetch(self, names: Iterable[str]) -> None:
+        """Batch metadata downloads before making per-package queries.
+
+        Choose shards or full repodata separately for each channel/subdir.
+        No SQL result tables are retained; subsequent queries use the caches.
+        """
+        names = sorted(set(names))
+        if not names:
+            return
+        for channel, subdir in self._repositories(self.channels, self.platforms):
+            url = channel.repodata_url(subdir)
+            # Local channels are read afresh by queries; preloading is pointless.
+            if channel.is_local:
+                continue
+            connection = self._fresh_cache_connection(url)
+            if connection is not None:
+                connection.close()
+                continue
+            if ShardClient.try_get_package_records(channel, subdir, names, url) is None:
+                with self._open_repository(channel, subdir):
+                    pass
 
     @staticmethod
     def native_subdir() -> PackageSubdir:
         """Return the conda package subdir notation for this host."""
         if sys.platform.startswith("linux"):
-            return container_platform_to_package_subdir(native_container_platform())
+            return native_container_platform().to_subdir()
         if sys.platform.startswith("darwin"):
             arch = platform.machine().lower()
             return PackageSubdir.OSX_ARM64 if arch == "arm64" else PackageSubdir.OSX_64

@@ -136,6 +136,21 @@ def test_save(recipes):
             assert data == fdes.read()
 
 
+def test_from_file_can_skip_set_original(tmp_path):
+    recipe_dir = tmp_path / "example"
+    recipe_dir.mkdir()
+    (recipe_dir / "meta.yaml").write_text(
+        'package:\n  name: example\n  version: "1.0"\n'
+    )
+
+    loaded = Recipe.from_file(tmp_path, recipe_dir)
+    assert loaded.meta == loaded.orig.meta
+
+    inspected = Recipe.from_file(tmp_path, recipe_dir, set_original=False)
+    assert inspected.meta["package"]["name"] == "example"
+    assert inspected.orig.meta.get("package") is None
+
+
 @with_recipes
 def test_recipe_set_original(recipes):
     for recipe in recipes:

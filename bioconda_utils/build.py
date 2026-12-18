@@ -47,7 +47,6 @@ from ._types import (
     QuayUploadTarget,
     RecipePath,
     container_platform_is_native,
-    container_platform_to_package_subdir,
     local_mulled_image_ref,
     native_container_platform,
 )
@@ -776,7 +775,7 @@ def build_recipes(
 
     for recipe, name in recipe_jobs:
         platform = (
-            container_platform_to_package_subdir(target_platform)
+            target_platform.to_subdir()
             if target_platform is not None
             else RepoData().native_subdir()
         )

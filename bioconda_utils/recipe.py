@@ -259,6 +259,8 @@ class Recipe:
         recipe_dir: Path,
         recipe_fname: Path,
         return_exceptions: Literal[False] = False,
+        *,
+        set_original: bool = True,
     ) -> Recipe: ...
 
     @classmethod
@@ -268,17 +270,26 @@ class Recipe:
         recipe_dir: Path,
         recipe_fname: Path,
         return_exceptions: Literal[True],
+        *,
+        set_original: bool = True,
     ) -> Recipe | Exception: ...
 
     @classmethod
     def from_file(
-        cls, recipe_dir: Path, recipe_fname: Path, return_exceptions=False
+        cls,
+        recipe_dir: Path,
+        recipe_fname: Path,
+        return_exceptions=False,
+        *,
+        set_original: bool = True,
     ) -> Recipe | Exception:
         """Create new `Recipe` object from file
 
         Args:
            recipe_dir: Path to recipes folder
            recipe_fname: Relative path to recipe (folder or meta.yaml)
+           set_original: Store a deep copy for :meth:`is_modified`. Disable when
+               the recipe is only inspected, as during lint metadata planning.
         """
         if recipe_fname.name == "meta.yaml":
             recipe_fname = recipe_fname.parent
@@ -307,7 +318,8 @@ class Recipe:
             if return_exceptions:
                 return exc
             raise
-        recipe.set_original()
+        if set_original:
+            recipe.set_original()
         return recipe
 
     def save(self):
