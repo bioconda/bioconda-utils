@@ -443,6 +443,17 @@ GitlabTag:
       - /chrjan/group/seq-seq-pan/-/archive/v1.0.1/seq-seq-pan-v1.0.1.tar.gz
       - /chrjan/group/seq-seq-pan/-/archive/v1.0.0/seq-seq-pan-v1.0.0.tar.gz
     parsed_versions: ['1.0.1']
+CodebergTag:
+  - case: normal
+    url: https://codeberg.org/malthesr/mlid/archive/v0.1.0.tar.gz
+    version: 0.1.0
+    release_url:
+      - https://codeberg.org/malthesr/mlid/tags
+    release_links:
+      - /malthesr/mlid/archive/v0.2.0.tar.gz
+      - /malthesr/mlid/archive/v0.1.0.tar.gz
+      - /malthesr/mlid/archive/v0.0.9.tar.gz
+    parsed_versions: ['0.2.0', '0.1.0']
 FTPHoster:
   - case: normal
     url: ftp://ftp.ccb.jhu.edu/pub/infphilo/hisat2/downloads/hisat2-2.1.0-OSX_x86_64.zip
