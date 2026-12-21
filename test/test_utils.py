@@ -6,7 +6,6 @@ import re
 import shutil
 import subprocess as sp
 import sys
-import tempfile
 import uuid
 from collections.abc import Generator
 from dataclasses import replace
@@ -108,6 +107,24 @@ def ensure_env_missing(env_name):
         _clean()
 
 
+@contextlib.contextmanager
+def keep_packages_clean(package_paths):
+    """Remove built packages (and re-index) even when a test fails."""
+    try:
+        yield
+    finally:
+        for pkg in package_paths:
+            ensure_missing(pkg)
+
+
+def remove_mulled_image(pkg: Path) -> None:
+    """Best-effort cleanup of a local mulled image created by a test."""
+    try:
+        docker_utils.purgeImage(pkg_test.get_image_name(pkg))
+    except (OSError, sp.CalledProcessError):
+        pass
+
+
 # ----------------------------------------------------------------------------
 # FIXTURES
 #
@@ -118,21 +135,29 @@ def recipes_fixture():
     paths and attaches them to the Recipes instance, and cleans up afterward.
     """
     rcp = Recipes("test_case.yaml")
-    rcp.write_recipes()
-    rcp.pkgs = {}
-    for key, val in rcp.recipe_dirs.items():
-        rcp.pkgs[key] = conda_recipes.built_package_paths(val)
-    yield rcp
-    for pkgs in rcp.pkgs.values():
-        for pkg in pkgs:
-            ensure_missing(pkg)
+    try:
+        rcp.write_recipes()
+        rcp.pkgs = {}
+        for key, val in rcp.recipe_dirs.items():
+            rcp.pkgs[key] = conda_recipes.built_package_paths(val)
+        yield rcp
+    finally:
+        try:
+            for pkgs in rcp.pkgs.values():
+                for pkg in pkgs:
+                    ensure_missing(pkg)
+        finally:
+            rcp.cleanup()
 
 
 @pytest.fixture(scope="module")
 def config_fixture():
     """Loads config"""
-    config = load_config(Path(__file__).parent / "test-config.yaml")
-    yield config
+    previous_config = RepoData.config
+    try:
+        yield load_config(Path(__file__).parent / "test-config.yaml")
+    finally:
+        RepoData.config = previous_config
 
 
 @pytest.fixture(scope="module")
@@ -149,6 +174,7 @@ def single_build(request, recipes_fixture, config_fixture):
     """
     Builds the "one" recipe.
     """
+    docker_builder = None
     if request.param:
         logger.error("Making recipe builder")
         docker_builder = docker_utils.RecipeBuilder(
@@ -157,7 +183,6 @@ def single_build(request, recipes_fixture, config_fixture):
         container_test = True
         logger.error("DONE")
     else:
-        docker_builder = None
         container_test = False
     logger.error(
         "Fixture: Building 'one' %s",
@@ -169,25 +194,31 @@ def single_build(request, recipes_fixture, config_fixture):
         get_rattler_params(recipes_fixture.recipe_dirs["one"], CONDA, docker_builder)
     )
 
-    build.build(
-        channels=Config().channels,
-        recipe=recipe_path,
-        global_variants=global_variants,
-        tool_config=tool_config,
-        render_config=render_config,
-        rattler_output_dir=rattler_output_dir,
-        force=True,
-        pkg_paths=pkg_paths,
-        docker_builder=docker_builder,
-        container_test=container_test,
-    )
-    logger.error(
-        "Fixture: Building 'one' %s -- DONE",
-        "within docker" if docker_builder else "locally",
-    )
-    yield recipes_fixture.pkgs["one"]
-    for pkg in recipes_fixture.pkgs["one"]:
-        ensure_missing(pkg)
+    try:
+        build.build(
+            channels=Config().channels,
+            recipe=recipe_path,
+            global_variants=global_variants,
+            tool_config=tool_config,
+            render_config=render_config,
+            rattler_output_dir=rattler_output_dir,
+            force=True,
+            pkg_paths=pkg_paths,
+            docker_builder=docker_builder,
+            container_test=container_test,
+        )
+        logger.error(
+            "Fixture: Building 'one' %s -- DONE",
+            "within docker" if docker_builder else "locally",
+        )
+        yield pkg_paths
+    finally:
+        try:
+            for pkg in pkg_paths:
+                ensure_missing(pkg)
+        finally:
+            if docker_builder is not None:
+                docker_builder.cleanup()
 
 
 @pytest.fixture(scope="module", params=PARAMS, ids=IDS)
@@ -195,13 +226,13 @@ def multi_build(request, recipes_fixture, config_fixture):
     """
     Builds the "one", "two", and "three" recipes.
     """
+    docker_builder = None
     if request.param:
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
         )
         container_test = True
     else:
-        docker_builder = None
         container_test = False
     logger.error(
         "Fixture: Building one/two/three %s",
@@ -212,22 +243,28 @@ def multi_build(request, recipes_fixture, config_fixture):
     recipes: list[RecipePath] = [
         RecipePath(path=p, build_system=CONDA) for p in recipes_fixture.recipe_dirnames
     ]
-    build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        docker_builder=docker_builder,
-        container_test=container_test,
-    )
-    logger.error(
-        "Fixture: Building one/two/three %s -- DONE",
-        "within docker" if docker_builder else "locally",
-    )
     built_packages = recipes_fixture.pkgs
-    yield built_packages
-    for pkgs in built_packages.values():
-        for pkg in pkgs:
-            ensure_missing(pkg)
+    try:
+        build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            docker_builder=docker_builder,
+            container_test=container_test,
+        )
+        logger.error(
+            "Fixture: Building one/two/three %s -- DONE",
+            "within docker" if docker_builder else "locally",
+        )
+        yield built_packages
+    finally:
+        try:
+            for pkgs in built_packages.values():
+                for pkg in pkgs:
+                    ensure_missing(pkg)
+        finally:
+            if docker_builder is not None:
+                docker_builder.cleanup()
 
 
 @pytest.fixture(scope="module", params=PARAMS, ids=IDS)
@@ -236,13 +273,13 @@ def multi_build_exclude(request, recipes_fixture, config_fixture):
     Builds the "one" and "two" recipes; provides (but then excludes) the
     "three" recipe.
     """
+    docker_builder = None
     if request.param:
         docker_builder = docker_utils.RecipeBuilder(
             use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
         )
         container_test = True
     else:
-        docker_builder = None
         container_test = False
     logger.error(
         "Fixture: Building one/two (and not three) %s",
@@ -253,23 +290,29 @@ def multi_build_exclude(request, recipes_fixture, config_fixture):
     recipes: list[RecipePath] = [
         RecipePath(path=p, build_system=CONDA) for p in recipes_fixture.recipe_dirnames
     ]
-    build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        docker_builder=docker_builder,
-        container_test=container_test,
-        exclude=["three"],
-    )
-    logger.error(
-        "Fixture: Building one/two (and not three) %s -- DONE",
-        "within docker" if docker_builder else "locally",
-    )
     built_packages = recipes_fixture.pkgs
-    yield built_packages
-    for pkgs in built_packages.values():
-        for pkg in pkgs:
-            ensure_missing(pkg)
+    try:
+        build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            docker_builder=docker_builder,
+            container_test=container_test,
+            exclude=["three"],
+        )
+        logger.error(
+            "Fixture: Building one/two (and not three) %s -- DONE",
+            "within docker" if docker_builder else "locally",
+        )
+        yield built_packages
+    finally:
+        try:
+            for pkgs in built_packages.values():
+                for pkg in pkgs:
+                    ensure_missing(pkg)
+        finally:
+            if docker_builder is not None:
+                docker_builder.cleanup()
 
 
 @pytest.fixture(scope="module")
@@ -290,52 +333,59 @@ def single_upload(request):
         """,
         from_string=True,
     )
-    r.write_recipes()
-    r.pkgs = {}
-    r.pkgs[name] = conda_recipes.built_package_paths(r.recipe_dirs[name])
+    uploaded = False
+    try:
+        r.write_recipes()
+        r.pkgs = {}
+        r.pkgs[name] = conda_recipes.built_package_paths(r.recipe_dirs[name])
 
-    pkg = r.pkgs[name][0]
-    ensure_missing(pkg)
-    request.addfinalizer(lambda: ensure_missing(pkg))
+        pkg = r.pkgs[name][0]
+        ensure_missing(pkg)
+        request.addfinalizer(lambda: ensure_missing(pkg))
 
-    recipe_path, global_variants, tool_config, render_config, rattler_output_dir = (
-        get_rattler_params(r.recipe_dirs[name], CONDA, None)
-    )
+        recipe_path, global_variants, tool_config, render_config, rattler_output_dir = (
+            get_rattler_params(r.recipe_dirs[name], CONDA, None)
+        )
 
-    pkg_paths: list[Path] = r.pkgs[name]
+        pkg_paths: list[Path] = r.pkgs[name]
 
-    build_result = build.build(
-        channels=Config().channels,
-        recipe=recipe_path,
-        global_variants=global_variants,
-        tool_config=tool_config,
-        render_config=render_config,
-        rattler_output_dir=rattler_output_dir,
-        force=True,
-        pkg_paths=pkg_paths,
-        docker_builder=None,
-        container_test=False,
-    )
-    assert build_result.success
+        build_result = build.build(
+            channels=Config().channels,
+            recipe=recipe_path,
+            global_variants=global_variants,
+            tool_config=tool_config,
+            render_config=render_config,
+            rattler_output_dir=rattler_output_dir,
+            force=True,
+            pkg_paths=pkg_paths,
+            docker_builder=None,
+            container_test=False,
+        )
+        assert build_result.success
 
-    assert upload.anaconda_upload(pkg, label=TEST_LABEL)
+        assert upload.anaconda_upload(pkg, label=TEST_LABEL)
+        uploaded = True
 
-    yield (name, pkg, r.recipe_dirs[name])
-
-    sp.run(
-        [
-            "anaconda",
-            "-t",
-            os.environ["ANACONDA_TOKEN"],
-            "remove",
-            f"bioconda/{name}",
-            "--force",
-        ],
-        stdout=sp.PIPE,
-        stderr=sp.STDOUT,
-        check=True,
-        text=True,
-    )
+        yield (name, pkg, r.recipe_dirs[name])
+    finally:
+        try:
+            if uploaded:
+                sp.run(
+                    [
+                        "anaconda",
+                        "-t",
+                        os.environ["ANACONDA_TOKEN"],
+                        "remove",
+                        f"bioconda/{name}",
+                        "--force",
+                    ],
+                    stdout=sp.PIPE,
+                    stderr=sp.STDOUT,
+                    check=True,
+                    text=True,
+                )
+        finally:
+            r.cleanup()
 
 
 # ----------------------------------------------------------------------------
@@ -374,14 +424,14 @@ def test_single_build_only(single_build):
 
 @pytest.mark.skipif(SKIP_DOCKER_TESTS, reason="skipping on osx")
 @pytest.mark.long_running_2
-def test_single_build_pkg_dir(recipes_fixture):
+def test_single_build_pkg_dir(recipes_fixture, tmp_path):
     """
     Builds the "one" recipe with pkg_dir.
     """
     logger.error("Making recipe builder")
     docker_builder = docker_utils.RecipeBuilder(
         use_host_conda_bld=True,
-        pkg_dir=Path.cwd() / "output",
+        pkg_dir=tmp_path / "output",
         docker_base_image=BUILD_ENV_IMAGE,
     )
     container_test = False
@@ -394,26 +444,33 @@ def test_single_build_pkg_dir(recipes_fixture):
 
     pkg_paths: list[Path] = recipes_fixture.pkgs["one"]
 
-    res = build.build(
-        channels=Config().channels,
-        recipe=recipe_path,
-        global_variants=global_variants,
-        tool_config=tool_config,
-        render_config=render_config,
-        rattler_output_dir=rattler_output_dir,
-        force=True,
-        pkg_paths=pkg_paths,
-        docker_builder=docker_builder,
-        container_test=container_test,
-    )
-    logger.error("Fixture: Building 'one' within docker and pkg_dir -- DONE")
-    assert res.success
+    try:
+        with keep_packages_clean(pkg_paths):
+            res = build.build(
+                channels=Config().channels,
+                recipe=recipe_path,
+                global_variants=global_variants,
+                tool_config=tool_config,
+                render_config=render_config,
+                rattler_output_dir=rattler_output_dir,
+                force=True,
+                pkg_paths=pkg_paths,
+                docker_builder=docker_builder,
+                container_test=container_test,
+            )
+            logger.error("Fixture: Building 'one' within docker and pkg_dir -- DONE")
+            assert res.success
+    finally:
+        docker_builder.cleanup()
 
 
 @pytest.mark.skipif(SKIP_DOCKER_TESTS, reason="skipping on osx")
 def test_single_build_with_post_test(single_build):
     for pkg in single_build:
-        pkg_test.build_and_test_mulled_image(pkg)
+        try:
+            pkg_test.build_and_test_mulled_image(pkg)
+        finally:
+            remove_mulled_image(pkg)
 
 
 @pytest.mark.long_running_1
@@ -454,12 +511,15 @@ with open("{self.container_staging}/version", "w") as version_file:
         docker_base_image=BUILD_ENV_IMAGE,
     )
     temp_dir = docker_builder.pkg_dir
-    # Set recipe_dir to any temporary directory, e.g., docker_builder.pkg_dir.
-    docker_builder.build_recipe(
-        temp_dir, build_args="", rattler_args="", env={}, build_system=CONDA
-    )
-    with open(temp_dir / "version") as container_version_file:
-        assert container_version_file.read() == __version__
+    try:
+        # Set recipe_dir to any temporary directory, e.g., docker_builder.pkg_dir.
+        docker_builder.build_recipe(
+            temp_dir, build_args="", rattler_args="", env={}, build_system=CONDA
+        )
+        with open(temp_dir / "version") as container_version_file:
+            assert container_version_file.read() == __version__
+    finally:
+        docker_builder.cleanup()
 
 
 @pytest.mark.skipif(SKIP_DOCKER_TESTS, reason="skipping on osx")
@@ -471,16 +531,19 @@ def test_docker_builder_build(recipes_fixture):
         use_host_conda_bld=True, docker_base_image=BUILD_ENV_IMAGE
     )
     pkgs = recipes_fixture.pkgs["one"]
-    docker_builder.build_recipe(
-        recipes_fixture.recipe_dirs["one"],
-        build_args="",
-        rattler_args="",
-        env={},
-        build_system=CONDA,
-    )
-    for pkg in pkgs:
-        assert pkg.exists()
-        ensure_missing(pkg)
+    try:
+        docker_builder.build_recipe(
+            recipes_fixture.recipe_dirs["one"],
+            build_args="",
+            rattler_args="",
+            env={},
+            build_system=CONDA,
+        )
+        for pkg in pkgs:
+            assert pkg.exists()
+            ensure_missing(pkg)
+    finally:
+        docker_builder.cleanup()
 
 
 @pytest.mark.skipif(SKIP_DOCKER_TESTS, reason="skipping on osx")
@@ -497,14 +560,17 @@ def test_docker_build_fails(recipes_fixture, config_fixture):
     recipes: list[RecipePath] = [
         RecipePath(path=p, build_system=CONDA) for p in recipes_fixture.recipe_dirnames
     ]
-    result = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        docker_builder=docker_builder,
-        container_test=True,
-    )
-    assert not result
+    try:
+        result = build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            docker_builder=docker_builder,
+            container_test=True,
+        )
+        assert not result
+    finally:
+        docker_builder.cleanup()
 
 
 @pytest.mark.skipif(SKIP_DOCKER_TESTS, reason="skipping on osx")
@@ -585,20 +651,26 @@ def test_conda_as_dep(config_fixture, container_test):
     recipes: list[RecipePath] = [
         RecipePath(path=p, build_system=CONDA) for p in r.recipe_dirnames
     ]
-    build_result = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        container_test=container_test,
-        force=False,
-        docker_builder=docker_builder,
-    )
-    assert build_result
+    pkg_paths = [
+        p for v in r.recipe_dirs.values() for p in conda_recipes.built_package_paths(v)
+    ]
+    try:
+        with keep_packages_clean(pkg_paths):
+            build_result = build.build_recipes(
+                recipe_folder,
+                config,
+                recipes,
+                container_test=container_test,
+                force=False,
+                docker_builder=docker_builder,
+            )
+            assert build_result
 
-    for v in r.recipe_dirs.values():
-        for i in conda_recipes.built_package_paths(v):
-            assert i.exists()
-            ensure_missing(i)
+            for pkg in pkg_paths:
+                assert pkg.exists()
+    finally:
+        if docker_builder is not None:
+            docker_builder.cleanup()
 
 
 def test_recipe_requires_finalized_render(tmp_path):
@@ -979,6 +1051,21 @@ def test_run_does_not_spinner_when_streaming_live(monkeypatch):
     assert opened == []
 
 
+def test_test_host_env_is_kept_out_of_docker_containers():
+    for name in (
+        "HOME",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "CONDARC",
+        "CONDA_BLD_PATH",
+        "CONDA_PKGS_DIRS",
+        "RATTLER_CACHE_DIR",
+    ):
+        assert subproc.allowed_env_var(name)
+        assert not subproc.allowed_env_var(name, docker=True)
+
+
 def test_env_sandboxing():
     r = Recipes(
         r"""
@@ -1000,14 +1087,17 @@ def test_env_sandboxing():
         from_string=True,
     )
     r.write_recipes()
-    pkg_paths = conda_recipes.built_package_paths(r.recipe_dirs["one"])
+    pkg_paths = [
+        Path(p) for p in conda_recipes.built_package_paths(r.recipe_dirs["one"])
+    ]
 
-    with subproc.temp_env({"GITHUB_TOKEN": "token_here"}):
+    with (
+        subproc.temp_env({"GITHUB_TOKEN": "token_here"}),
+        keep_packages_clean(pkg_paths),
+    ):
         recipe_path, global_variants, tool_config, render_config, rattler_output_dir = (
             get_rattler_params(r.recipe_dirs["one"], CONDA, None)
         )
-
-        pkg_paths = [Path(p) for p in pkg_paths]
 
         build.build(
             channels=Config().channels,
@@ -1021,9 +1111,8 @@ def test_env_sandboxing():
             container_test=False,
         )
 
-    for pkg in pkg_paths:
-        assert pkg.exists()
-        ensure_missing(pkg)
+        for pkg in pkg_paths:
+            assert pkg.exists()
 
 
 def test_skip_dependencies(config_fixture):
@@ -1060,10 +1149,10 @@ def test_skip_dependencies(config_fixture):
     pkgs = {}
     for k, v in r.recipe_dirs.items():
         pkgs[k] = conda_recipes.built_package_paths(v)
+    all_pkgs = [pkg for group in pkgs.values() for pkg in group]
 
-    for _pkgs in pkgs.values():
-        for pkg in _pkgs:
-            ensure_missing(pkg)
+    for pkg in all_pkgs:
+        ensure_missing(pkg)
 
     recipe_folder: Path = Path(r.basedir)
     config: Config = config_fixture
@@ -1071,24 +1160,20 @@ def test_skip_dependencies(config_fixture):
         RecipePath(path=p, build_system=CONDA) for p in r.recipe_dirnames
     ]
 
-    build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        force=False,
-        container_test=False,
-    )
-    for pkg in pkgs["one"]:
-        assert pkg.exists()
-    for pkg in pkgs["two"]:
-        assert not pkg.exists()
-    for pkg in pkgs["three"]:
-        assert not pkg.exists()
-
-    # clean up
-    for _pkgs in pkgs.values():
-        for pkg in _pkgs:
-            ensure_missing(pkg)
+    with keep_packages_clean(all_pkgs):
+        build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            force=False,
+            container_test=False,
+        )
+        for pkg in pkgs["one"]:
+            assert pkg.exists()
+        for pkg in pkgs["two"]:
+            assert not pkg.exists()
+        for pkg in pkgs["three"]:
+            assert not pkg.exists()
 
 
 def test_build_continues_after_recipe_render_error(monkeypatch, tmp_path, caplog):
@@ -1170,21 +1255,21 @@ def test_build_empty_extra_container():
 
     pkg_paths = [Path(p) for p in pkgs]
 
-    build_result = build.build(
-        channels=Config().channels,
-        recipe=recipe_path,
-        global_variants=global_variants,
-        tool_config=tool_config,
-        render_config=render_config,
-        force=False,
-        rattler_output_dir=rattler_output_dir,
-        pkg_paths=pkg_paths,
-        container_test=True,
-    )
-    assert build_result.success
-    for pkg in pkgs:
-        assert pkg.exists()
-        ensure_missing(pkg)
+    with keep_packages_clean(pkg_paths):
+        build_result = build.build(
+            channels=Config().channels,
+            recipe=recipe_path,
+            global_variants=global_variants,
+            tool_config=tool_config,
+            render_config=render_config,
+            force=False,
+            rattler_output_dir=rattler_output_dir,
+            pkg_paths=pkg_paths,
+            container_test=True,
+        )
+        assert build_result.success
+        for pkg in pkg_paths:
+            assert pkg.exists()
 
 
 @pytest.mark.skipif(SKIP_DOCKER_TESTS, reason="skipping on osx")
@@ -1228,24 +1313,26 @@ def test_build_container_no_default_gcc(tmp_path):
         get_rattler_params(r.recipe_dirs["one"], CONDA, docker_builder)
     )
 
-    build_result = build.build(
-        channels=Config().channels,
-        recipe=recipe_path,
-        global_variants=global_variants,
-        tool_config=tool_config,
-        render_config=render_config,
-        rattler_output_dir=rattler_output_dir,
-        force=False,
-        pkg_paths=pkg_paths,
-        docker_builder=docker_builder,
-        container_test=False,
-    )
-    assert build_result.success
+    try:
+        with keep_packages_clean(pkg_paths):
+            build_result = build.build(
+                channels=Config().channels,
+                recipe=recipe_path,
+                global_variants=global_variants,
+                tool_config=tool_config,
+                render_config=render_config,
+                rattler_output_dir=rattler_output_dir,
+                force=False,
+                pkg_paths=pkg_paths,
+                docker_builder=docker_builder,
+                container_test=False,
+            )
+            assert build_result.success
 
-    for v in r.recipe_dirs.values():
-        for i in conda_recipes.built_package_paths(v):
-            assert i.exists()
-            ensure_missing(i)
+            for pkg in pkg_paths:
+                assert pkg.exists()
+    finally:
+        docker_builder.cleanup()
 
 
 def test_bioconda_pins(caplog, config_fixture):
@@ -1274,19 +1361,22 @@ def test_bioconda_pins(caplog, config_fixture):
         RecipePath(path=p, build_system=CONDA) for p in r.recipe_dirnames
     ]
 
-    build_result = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        force=False,
-        container_test=False,
-    )
-    assert build_result
+    pkg_paths = [
+        p for v in r.recipe_dirs.values() for p in conda_recipes.built_package_paths(v)
+    ]
 
-    for v in r.recipe_dirs.values():
-        for i in conda_recipes.built_package_paths(v):
+    with keep_packages_clean(pkg_paths):
+        build_result = build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            force=False,
+            container_test=False,
+        )
+        assert build_result
+
+        for i in pkg_paths:
             assert i.exists()
-            ensure_missing(i)
 
 
 def test_load_meta_skipping():
@@ -1782,7 +1872,7 @@ def test_native_platform_skipping(config_fixture):
     )
 
 
-def test_variants():
+def test_variants(tmp_path):
     """
     Multiple variants should return multiple metadata
     """
@@ -1804,19 +1894,21 @@ def test_variants():
 
     # Write a temporary conda_build_config.yaml that we'll point the config
     # object to:
-    with tempfile.NamedTemporaryFile(mode="w", delete=False) as fout:
-        tmp = fout.name
-        fout.write(
-            dedent("""
-                mypkg:
-                  - 1.0
-                  - 2.0
-                """)
-        )
+    tmp = tmp_path / "conda_build_config.yaml"
+    tmp.write_text(
+        dedent("""
+            mypkg:
+              - 1.0
+              - 2.0
+            """)
+    )
     config = conda_build_bridge.load_conda_build_config()
-    config.exclusive_config_files = [tmp]
+    config.exclusive_config_files = [str(tmp)]
 
-    assert len(conda_build_bridge.load_all_meta(Path(recipe), config)) == 2
+    try:
+        assert len(conda_build_bridge.load_all_meta(Path(recipe), config)) == 2
+    finally:
+        r.cleanup()
 
 
 def test_load_conda_build_config_reads_pinnings_from_env_root(monkeypatch, tmp_path):
@@ -1864,19 +1956,22 @@ def test_cb3_outputs(config_fixture):
         RecipePath(path=p, build_system=CONDA) for p in r.recipe_dirnames
     ]
 
-    build_result = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        force=False,
-        container_test=False,
-    )
-    assert build_result
+    pkg_paths = [
+        p for v in r.recipe_dirs.values() for p in conda_recipes.built_package_paths(v)
+    ]
 
-    for v in r.recipe_dirs.values():
-        for i in conda_recipes.built_package_paths(v):
+    with keep_packages_clean(pkg_paths):
+        build_result = build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            force=False,
+            container_test=False,
+        )
+        assert build_result
+
+        for i in pkg_paths:
             assert i.exists()
-            ensure_missing(i)
 
 
 @pytest.mark.long_running_2
@@ -1906,19 +2001,22 @@ def test_compiler(config_fixture):
         RecipePath(path=p, build_system=CONDA) for p in r.recipe_dirnames
     ]
 
-    build_result = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        force=False,
-        container_test=False,
-    )
-    assert build_result
+    pkg_paths = [
+        p for v in r.recipe_dirs.values() for p in conda_recipes.built_package_paths(v)
+    ]
 
-    for v in r.recipe_dirs.values():
-        for i in conda_recipes.built_package_paths(v):
+    with keep_packages_clean(pkg_paths):
+        build_result = build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            force=False,
+            container_test=False,
+        )
+        assert build_result
+
+        for i in pkg_paths:
             assert i.exists()
-            ensure_missing(i)
 
 
 @pytest.mark.long_running_2
@@ -1984,22 +2082,24 @@ def test_nested_recipes(config_fixture):
     recipes: list[RecipePath] = [
         RecipePath(path=p, build_system=CONDA) for p in r.recipe_dirnames
     ]
+    pkg_paths = [
+        p for v in r.recipe_dirs.values() for p in conda_recipes.built_package_paths(v)
+    ]
 
-    build_results = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        force=False,
-        container_test=False,
-    )
-    assert build_results
+    with keep_packages_clean(pkg_paths):
+        build_results = build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            force=False,
+            container_test=False,
+        )
+        assert build_results
 
-    assert len(list(_recipes.get_recipes(Path(r.basedir)))) == 4
+        assert len(list(_recipes.get_recipes(Path(r.basedir)))) == 4
 
-    for v in r.recipe_dirs.values():
-        for i in conda_recipes.built_package_paths(v):
+        for i in pkg_paths:
             assert i.exists()
-            ensure_missing(i)
 
 
 @pytest.mark.skipif(SKIP_NOT_OSX, reason="osx-only test")
@@ -2041,19 +2141,22 @@ def test_conda_build_sysroot(config_fixture):
         RecipePath(path=p, build_system=CONDA) for p in r.recipe_dirnames
     ]
 
-    build_result = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        force=False,
-        container_test=False,
-    )
-    assert build_result
+    pkg_paths = [
+        p for v in r.recipe_dirs.values() for p in conda_recipes.built_package_paths(v)
+    ]
 
-    for v in r.recipe_dirs.values():
-        for i in conda_recipes.built_package_paths(v):
+    with keep_packages_clean(pkg_paths):
+        build_result = build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            force=False,
+            container_test=False,
+        )
+        assert build_result
+
+        for i in pkg_paths:
             assert i.exists()
-            ensure_missing(i)
 
 
 @pytest.mark.long_running_1
@@ -2093,15 +2196,19 @@ def test_skip_unsatisfiable_pin_compatible(config_fixture):
     recipe_folder: Path = Path(r.basedir)
     config: Config = config_fixture
 
-    build_result = build.build_recipes(
-        recipe_folder,
-        config,
-        [RecipePath(path=r.recipe_dirs["one"], build_system=CONDA)],
-        force=False,
-        container_test=False,
-    )
-    assert build_result
-    assert len(conda_build_bridge.load_all_meta(r.recipe_dirs["two"])) == 1
+    pkg_paths = conda_recipes.built_package_paths(r.recipe_dirs["one"])
+    with keep_packages_clean(pkg_paths):
+        build_result = build.build_recipes(
+            recipe_folder,
+            config,
+            [RecipePath(path=r.recipe_dirs["one"], build_system=CONDA)],
+            force=False,
+            container_test=False,
+        )
+        assert build_result
+        assert len(conda_build_bridge.load_all_meta(r.recipe_dirs["two"])) == 1
+        for pkg in pkg_paths:
+            assert pkg.exists()
 
 
 @pytest.mark.parametrize("container_test", PARAMS, ids=IDS)
@@ -2169,21 +2276,29 @@ def test_pkg_test_conda_package_format(
     recipes: list[RecipePath] = [
         RecipePath(path=p, build_system=CONDA) for p in r.recipe_dirnames
     ]
+    pkg_paths = [
+        p for v in r.recipe_dirs.values() for p in conda_recipes.built_package_paths(v)
+    ]
 
-    build_result = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        docker_builder=docker_builder,
-        container_test=container_test,
-    )
-    assert build_result
+    try:
+        with keep_packages_clean(pkg_paths):
+            build_result = build.build_recipes(
+                recipe_folder,
+                config,
+                recipes,
+                docker_builder=docker_builder,
+                container_test=container_test,
+            )
+            assert build_result
 
-    for recipe_dir in r.recipe_dirnames:
-        for pkg_file in conda_recipes.built_package_paths(recipe_dir):
-            assert pkg_file.name.endswith({"1": ".tar.bz2", "2": ".conda"}[pkg_format])
-            assert pkg_file.exists()
-            ensure_missing(pkg_file)
+            for pkg_file in pkg_paths:
+                assert pkg_file.name.endswith(
+                    {"1": ".tar.bz2", "2": ".conda"}[pkg_format]
+                )
+                assert pkg_file.exists()
+    finally:
+        if docker_builder is not None:
+            docker_builder.cleanup()
 
 
 def test_rattler_recipe(config_fixture):
@@ -2224,20 +2339,23 @@ def test_rattler_recipe(config_fixture):
     recipes: list[RecipePath] = [
         RecipePath(path=Path(p), build_system=RATTLER) for p in r.recipe_dirnames
     ]
+    rattler_output_dir = get_rattler_params(
+        r.recipe_dirs["one"], RATTLER, docker_builder
+    )[4]
 
-    build_result = build.build_recipes(
-        recipe_folder,
-        config,
-        recipes,
-        docker_builder=docker_builder,
-        container_test=False,
-    )
-    assert build_result
-
-    # for recipe_dir in r.recipe_dirnames:
-    #     for pkg_file in utils.built_package_paths_conda_build(recipe_dir):
-    #         assert os.path.exists(pkg_file)
-    #         ensure_missing(pkg_file)
+    try:
+        build_result = build.build_recipes(
+            recipe_folder,
+            config,
+            recipes,
+            docker_builder=docker_builder,
+            container_test=False,
+        )
+        assert build_result
+    finally:
+        for pkg in Path(rattler_output_dir).rglob("hello-world-*.conda"):
+            pkg.unlink(missing_ok=True)
+        r.cleanup()
 
 
 def test_validate_config_smoke():

@@ -391,19 +391,30 @@ class RecipeBuilder:
         # Config initializes this dynamically; require it even though its type omits it.
         self.conda_pkg_format = cast(Any, conda_build_config).conda_pkg_format or ""
 
+        self._pkg_dir_temp: tempfile.TemporaryDirectory[str] | None = None
+        self._image_build_temp: tempfile.TemporaryDirectory[str] | None = None
+        self._active_build_dir: Path | None = None
+        self._remove_image_on_cleanup = build_image and not keep_image
         if use_host_conda_bld:
             self.pkg_dir = self.host_conda_bld
+        elif pkg_dir is not None:
+            self.pkg_dir = Path(pkg_dir)
         else:
-            self.pkg_dir = pkg_dir if pkg_dir is not None else Path(tempfile.mkdtemp())
+            self._pkg_dir_temp = tempfile.TemporaryDirectory(prefix="bioconda-builder-")
+            self.pkg_dir = Path(self._pkg_dir_temp.name)
 
-        # Copy the conda build config files to the staging directory that is
-        # visible in the container
-        self.pkg_dir.mkdir(parents=True, exist_ok=True)
-        for i, config_file in enumerate(get_conda_build_config_files()):
-            dst_file = self._get_config_path(self.pkg_dir, i, config_file)
-            shutil.copyfile(config_file.path, dst_file)
-        if self.build_image:
-            self._build_image()
+        try:
+            # Copy the conda build config files to the staging directory that is
+            # visible in the container
+            self.pkg_dir.mkdir(parents=True, exist_ok=True)
+            for i, config_file in enumerate(get_conda_build_config_files()):
+                dst_file = self._get_config_path(self.pkg_dir, i, config_file)
+                shutil.copyfile(config_file.path, dst_file)
+            if self.build_image:
+                self._build_image()
+        except BaseException:
+            self.cleanup()
+            raise
 
     def _get_config_path(
         self, staging_prefix: Path, i: int, config_file: CondaBuildConfigFile
@@ -449,8 +460,12 @@ class RecipeBuilder:
         if self.image_build_dir is None:
             # Create a temporary build directory since we'll be copying the
             # requirements file over
-            build_dir = Path(tempfile.mkdtemp())
+            self._image_build_temp = tempfile.TemporaryDirectory(
+                prefix="bioconda-builder-image-"
+            )
+            build_dir = Path(self._image_build_temp.name)
         else:
+            self._image_build_temp = None
             build_dir = self.image_build_dir
 
         logger.info(
@@ -540,8 +555,9 @@ class RecipeBuilder:
             raise
 
         logger.info("DOCKER: Built docker image %s", self.docker_temp_image)
-        if self.image_build_dir is None:
-            shutil.rmtree(build_dir)
+        if self._image_build_temp is not None:
+            self._image_build_temp.cleanup()
+            self._image_build_temp = None
         return p
 
     def build_recipe(
@@ -585,8 +601,11 @@ class RecipeBuilder:
         if not isinstance(build_args, str):
             raise TypeError("build_args must be str")
 
-        # Write build script to tempfile
-        build_dir = Path(os.path.realpath(tempfile.mkdtemp()))
+        # Write build script to tempfile. Only one build script directory is
+        # needed at a time; clean the previous one when starting the next build.
+        self._clear_build_dir()
+        build_dir = Path(os.path.realpath(tempfile.mkdtemp(prefix="bioconda-builder-")))
+        self._active_build_dir = build_dir
         variant_dir: Path | None = None
 
         match build_system:
@@ -719,13 +738,37 @@ class RecipeBuilder:
         cmd += ["/bin/bash", "/opt/build_script.bash"]
 
         logger.debug("DOCKER: cmd: %s", cmd)
-        p = run(cmd, live=live_logs)
+        try:
+            p = run(cmd, live=live_logs)
+        finally:
+            self._clear_build_dir()
         return p
 
+    def _clear_build_dir(self) -> None:
+        build_dir = getattr(self, "_active_build_dir", None)
+        if build_dir is not None:
+            shutil.rmtree(build_dir, ignore_errors=True)
+            self._active_build_dir = None
+
     def cleanup(self) -> None:
-        if self.build_image and not self.keep_image:
+        self._clear_build_dir()
+        image_build_temp = getattr(self, "_image_build_temp", None)
+        if image_build_temp is not None:
+            image_build_temp.cleanup()
+            self._image_build_temp = None
+        pkg_dir_temp = getattr(self, "_pkg_dir_temp", None)
+        if pkg_dir_temp is not None:
+            pkg_dir_temp.cleanup()
+            self._pkg_dir_temp = None
+        if getattr(self, "_remove_image_on_cleanup", False):
+            self._remove_image_on_cleanup = False
             cmd = ["docker", "rmi", self.docker_temp_image]
-            run(cmd)
+            try:
+                run(cmd)
+            except (OSError, sp.CalledProcessError):
+                # __del__ calls cleanup(); a missing image or Docker daemon must
+                # not turn interpreter shutdown into an error.
+                logger.debug("Could not remove temporary Docker image %s", cmd[-1])
 
 
 def purgeImage(

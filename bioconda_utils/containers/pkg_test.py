@@ -115,64 +115,64 @@ def get_test_command(path: Path) -> str:
     from conda_package_streaming.package_streaming import stream_conda_info
 
     path = Path(path)
-    tmp = tempfile.mkdtemp()
-    for tar, member in stream_conda_info(path):
-        if member.name.startswith("info/recipe/"):
-            tar.extract(member, tmp)
-    input_dir = Path(tmp) / "info" / "recipe"
+    with tempfile.TemporaryDirectory(prefix="bioconda-test-command-") as tmp:
+        for tar, member in stream_conda_info(path):
+            if member.name.startswith("info/recipe/"):
+                tar.extract(member, tmp)
+        input_dir = Path(tmp) / "info" / "recipe"
 
-    tests = [
-        "/usr/local/env-execute true",
-        ". /usr/local/env-activate.sh",
-    ]
-    if (recipe_path := input_dir / "rendered_recipe.yaml").exists():
-        # v1 recipe is loaded from the rendered version, thus no variants
-        # configuration required and Stage0 is equivalent to Stage1.
-        with open(recipe_path, "r") as f:
-            content = yaml.safe_load(f)
-        recipe_meta = rb.Stage0Recipe.from_yaml(yaml.safe_dump(content["recipe"]))
-
-        rendered_recipe = recipe_meta.to_dict()
-        recipe_tests = rendered_recipe.get("tests", [])
-        tests_commands = [
-            command
-            for test in recipe_tests
-            for command in test.get("script", {}).get("content", [])
+        tests = [
+            "/usr/local/env-execute true",
+            ". /usr/local/env-activate.sh",
         ]
-        tests_imports = [
-            imp
-            for test in recipe_tests
-            for imp in test.get("python", {}).get("imports", [])
-        ]
-        requirements = rendered_recipe.get("requirements", {}).get("run", [])
-    else:
-        recipe_meta = MetaData(str(input_dir))
+        if (recipe_path := input_dir / "rendered_recipe.yaml").exists():
+            # v1 recipe is loaded from the rendered version, thus no variants
+            # configuration required and Stage0 is equivalent to Stage1.
+            with open(recipe_path, "r") as f:
+                content = yaml.safe_load(f)
+            recipe_meta = rb.Stage0Recipe.from_yaml(yaml.safe_dump(content["recipe"]))
 
-        tests_commands = recipe_meta.get_value("test/commands")
-        tests_imports = recipe_meta.get_value("test/imports")
-        requirements = recipe_meta.get_value("requirements/run")
+            rendered_recipe = recipe_meta.to_dict()
+            recipe_tests = rendered_recipe.get("tests", [])
+            tests_commands = [
+                command
+                for test in recipe_tests
+                for command in test.get("script", {}).get("content", [])
+            ]
+            tests_imports = [
+                imp
+                for test in recipe_tests
+                for imp in test.get("python", {}).get("imports", [])
+            ]
+            requirements = rendered_recipe.get("requirements", {}).get("run", [])
+        else:
+            recipe_meta = MetaData(str(input_dir))
 
-    if tests_imports or tests_commands:
-        if tests_commands:
-            tests.append(" && ".join(tests_commands))
-        if tests_imports and "python" in requirements:
-            tests.append(
-                " && ".join(f'python -c "import {imp}"' for imp in tests_imports)
-            )
-        elif tests_imports and (
-            "perl" in requirements or "perl-threaded" in requirements
-        ):
-            tests.append(
-                " && ".join(f'''perl -e "use {imp};"''' for imp in tests_imports)
-            )
+            tests_commands = recipe_meta.get_value("test/commands")
+            tests_imports = recipe_meta.get_value("test/imports")
+            requirements = recipe_meta.get_value("requirements/run")
 
-    tests = " && ".join(tests)
-    tests = tests.replace("$R ", "Rscript ")
-    # this is specific to involucro, the way how we build our containers
-    tests = tests.replace("$PREFIX", "/usr/local")
-    tests = tests.replace("${PREFIX}", "/usr/local")
+        if tests_imports or tests_commands:
+            if tests_commands:
+                tests.append(" && ".join(tests_commands))
+            if tests_imports and "python" in requirements:
+                tests.append(
+                    " && ".join(f'python -c "import {imp}"' for imp in tests_imports)
+                )
+            elif tests_imports and (
+                "perl" in requirements or "perl-threaded" in requirements
+            ):
+                tests.append(
+                    " && ".join(f'''perl -e "use {imp};"''' for imp in tests_imports)
+                )
 
-    return f"bash -c {shlex.quote(tests)}"
+        tests = " && ".join(tests)
+        tests = tests.replace("$R ", "Rscript ")
+        # this is specific to involucro, the way how we build our containers
+        tests = tests.replace("$PREFIX", "/usr/local")
+        tests = tests.replace("${PREFIX}", "/usr/local")
+
+        return f"bash -c {shlex.quote(tests)}"
 
 
 def get_image_name(path: Path) -> PkgBuildRef:

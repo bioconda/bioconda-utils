@@ -106,9 +106,13 @@ class Recipes:
             self.data = Path(__file__).parent / data
             self.recipes = yaml.load(self.data.read_text())
         self.pkgs: dict[str, list[Path]] = {}
+        self._tempdir: tempfile.TemporaryDirectory[str] | None = None
 
     def write_recipes(self):
-        basedir = Path(tempfile.mkdtemp())
+        if self._tempdir is not None:
+            self._tempdir.cleanup()
+        self._tempdir = tempfile.TemporaryDirectory(prefix="bioconda-recipes-")
+        basedir = Path(self._tempdir.name)
         self.recipe_dirs: dict[str, Path] = {}
         for name, recipe in self.recipes.items():
             rdir = basedir / name
@@ -117,6 +121,18 @@ class Recipes:
             for key, value in recipe.items():
                 (rdir / key).write_text(value)
         self.basedir = basedir
+
+    def cleanup(self) -> None:
+        if self._tempdir is not None:
+            self._tempdir.cleanup()
+            self._tempdir = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        self.cleanup()
+        return False
 
     @property
     def recipe_dirnames(self) -> list[Path]:

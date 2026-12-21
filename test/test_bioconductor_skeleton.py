@@ -284,6 +284,29 @@ def test_fetch_packages_invalid_version():
     )
 
 
+def test_cached_tarball_failed_download_leaves_no_partial_file(monkeypatch):
+    from bioconda_utils.bioconductor_skeleton import BioCProjectPage
+    from bioconda_utils.support.caching import get_cache_root
+
+    page = object.__new__(BioCProjectPage)
+    page._cached_tarball = None
+    page._tarball_url = "https://example.invalid/example_1.0.tar.gz"
+
+    class _NotFound:
+        status_code = 404
+        reason = "Not Found"
+
+    monkeypatch.setattr(
+        bioconductor_skeleton.requests, "get", lambda url, **kwargs: _NotFound()
+    )
+
+    with pytest.raises(bioconductor_skeleton.PageNotFoundError):
+        page.cached_tarball  # noqa: B018 - deliberate property access
+
+    cache_dir = get_cache_root() / "bioconductor-tarballs"
+    assert list(cache_dir.iterdir()) == []
+
+
 def test_tarball_url_error_path_does_not_crash_on_optional_candidates(
     monkeypatch, caplog
 ):
