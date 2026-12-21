@@ -571,7 +571,12 @@ def test_ensure_build_image_fails_when_image_cannot_be_pulled(monkeypatch):
 
 
 def _rattler_run_command(
-    monkeypatch, tmp_path, container_cache, global_variants=None, recipe_dir=None
+    monkeypatch,
+    tmp_path,
+    container_cache,
+    global_variants=None,
+    recipe_dir=None,
+    on_run=None,
 ):
     """Run build_recipe for a rattler recipe with a stubbed docker client."""
     commands = []
@@ -595,11 +600,13 @@ def _rattler_run_command(
         "get_rattler_build_global_variants_paths",
         lambda: global_variants or [],
     )
-    monkeypatch.setattr(
-        docker_utils,
-        "run",
-        lambda cmd, **_kwargs: commands.append(cmd),
-    )
+
+    def record_run(cmd, **_kwargs):
+        commands.append(cmd)
+        if on_run is not None:
+            on_run(cmd)
+
+    monkeypatch.setattr(docker_utils, "run", record_run)
 
     builder.build_recipe(
         recipe_dir or tmp_path,
@@ -609,7 +616,7 @@ def _rattler_run_command(
         build_system=_types.BuildSystem.RATTLER,
         live_logs=False,
     )
-    return commands[0]
+    return commands[0], builder
 
 
 @pytest.mark.parametrize("has_local_variant", [False, True])
@@ -631,54 +638,88 @@ def test_rattler_variant_configs_use_container_paths(
     ]
 
     previous_umask = os.umask(0o077)
+    observed: dict[str, object] = {}
+
+    def inspect_run(cmd) -> None:
+        mounts = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-v"]
+        script_mount = next(
+            mount for mount in mounts if mount.endswith(":/opt/build_script.bash")
+        )
+        observed["script"] = Path(script_mount.split(":", 1)[0]).read_text()
+        variant_mount = next(
+            mount
+            for mount in mounts
+            if mount.endswith(":/opt/bioconda-build-variants:ro")
+        )
+        staged = Path(variant_mount.split(":", 1)[0])
+        observed["variant_0"] = (
+            staged / "variant_0/conda_build_config.yaml"
+        ).read_text()
+        observed["variant_2"] = (
+            staged / "variant_2/conda_build_config.yaml"
+        ).read_text()
+        observed["staged_mode"] = staged.stat().st_mode & 0o777
+        observed["variant_0_mode"] = (staged / "variant_0").stat().st_mode & 0o777
+        observed["variant_2_mode"] = (staged / "variant_2").stat().st_mode & 0o777
+        observed["variant_0_file_mode"] = (
+            staged / "variant_0/conda_build_config.yaml"
+        ).stat().st_mode & 0o777
+        observed["variant_2_file_mode"] = (
+            staged / "variant_2/conda_build_config.yaml"
+        ).stat().st_mode & 0o777
+
     try:
-        cmd = _rattler_run_command(
-            monkeypatch, tmp_path, tmp_path / "cache", global_variants, recipe
+        cmd, builder = _rattler_run_command(
+            monkeypatch,
+            tmp_path,
+            tmp_path / "cache",
+            global_variants,
+            recipe,
+            on_run=inspect_run,
         )
     finally:
         os.umask(previous_umask)
-    mounts = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-v"]
-    script_mount = next(
-        mount for mount in mounts if mount.endswith(":/opt/build_script.bash")
-    )
-    script = Path(script_mount.split(":", 1)[0]).read_text()
-    command = next(
-        line for line in script.splitlines() if line.startswith("rattler-build build ")
-    )
-    args = shlex.split(command)
-    variants = [args[i + 1] for i, arg in enumerate(args) if arg == "--variant-config"]
+    try:
+        mounts = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-v"]
+        script = str(observed["script"])
+        command = next(
+            line
+            for line in script.splitlines()
+            if line.startswith("rattler-build build ")
+        )
+        args = shlex.split(command)
+        variants = [
+            args[i + 1] for i, arg in enumerate(args) if arg == "--variant-config"
+        ]
 
-    assert variants == [
-        "/opt/bioconda-build-variants/variant_0/conda_build_config.yaml",
-        "/opt/bioconda-build-variants/variant_2/conda_build_config.yaml",
-        *(["/opt/recipe/variants.yaml"] if has_local_variant else []),
-    ]
-    variant_mount = next(
-        mount for mount in mounts if mount.endswith(":/opt/bioconda-build-variants:ro")
-    )
-    staged = Path(variant_mount.split(":", 1)[0])
-    assert (staged / "variant_0/conda_build_config.yaml").read_text() == "value: [0]\n"
-    assert (staged / "variant_2/conda_build_config.yaml").read_text() == "value: [1]\n"
-    assert staged.stat().st_mode & 0o777 == 0o755
-    assert (staged / "variant_0").stat().st_mode & 0o777 == 0o755
-    assert (staged / "variant_2").stat().st_mode & 0o777 == 0o755
-    assert (
-        staged / "variant_0/conda_build_config.yaml"
-    ).stat().st_mode & 0o777 == 0o644
-    assert (
-        staged / "variant_2/conda_build_config.yaml"
-    ).stat().st_mode & 0o777 == 0o644
-    assert f"{recipe}:/opt/recipe" in mounts
+        assert variants == [
+            "/opt/bioconda-build-variants/variant_0/conda_build_config.yaml",
+            "/opt/bioconda-build-variants/variant_2/conda_build_config.yaml",
+            *(["/opt/recipe/variants.yaml"] if has_local_variant else []),
+        ]
+        assert observed["variant_0"] == "value: [0]\n"
+        assert observed["variant_2"] == "value: [1]\n"
+        assert observed["staged_mode"] == 0o755
+        assert observed["variant_0_mode"] == 0o755
+        assert observed["variant_2_mode"] == 0o755
+        assert observed["variant_0_file_mode"] == 0o644
+        assert observed["variant_2_file_mode"] == 0o644
+        assert f"{recipe}:/opt/recipe" in mounts
+    finally:
+        builder.cleanup()
 
 
 def test_container_cache_mounts_conda_and_rattler_subdirs(monkeypatch, tmp_path):
     cache = tmp_path / "container-cache"
-    cmd = _rattler_run_command(monkeypatch, tmp_path, cache)
+    cmd, builder = _rattler_run_command(monkeypatch, tmp_path, cache)
 
-    assert f"{cache / 'conda'}:/opt/conda/pkgs" in cmd
-    assert f"{cache / 'rattler'}:/opt/rattler/cache" in cmd
-    assert "RATTLER_CACHE_DIR=/opt/rattler/cache" in cmd
-    assert cmd[cmd.index("RATTLER_CACHE_DIR=/opt/rattler/cache") - 1] == "-e"
+    try:
+        assert f"{cache / 'conda'}:/opt/conda/pkgs" in cmd
+        assert f"{cache / 'rattler'}:/opt/rattler/cache" in cmd
+        assert "RATTLER_CACHE_DIR=/opt/rattler/cache" in cmd
+        assert cmd[cmd.index("RATTLER_CACHE_DIR=/opt/rattler/cache") - 1] == "-e"
+    finally:
+        builder.cleanup()
 
 
 @pytest.mark.parametrize("explicit_cache", [False, True])
@@ -709,9 +750,12 @@ def test_container_cache_uses_shared_root(monkeypatch, tmp_path, explicit_cache)
     ):
         assert directory.is_dir()
         assert directory.stat().st_mode & 0o777 == 0o777
-    cmd = _rattler_run_command(monkeypatch, tmp_path, builder.container_cache)
-    assert f"{root / 'containers/conda'}:/opt/conda/pkgs" in cmd
-    assert f"{root / 'containers/rattler'}:/opt/rattler/cache" in cmd
+    cmd, builder = _rattler_run_command(monkeypatch, tmp_path, builder.container_cache)
+    try:
+        assert f"{root / 'containers/conda'}:/opt/conda/pkgs" in cmd
+        assert f"{root / 'containers/rattler'}:/opt/rattler/cache" in cmd
+    finally:
+        builder.cleanup()
 
 
 def test_mulled_upload_rejects_nonstandard_build_string():

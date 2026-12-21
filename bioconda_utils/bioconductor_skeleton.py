@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import tarfile
 import tempfile
 from datetime import UTC, datetime
@@ -24,7 +23,7 @@ from ruamel.yaml import YAML
 from ._types import Channel, Config
 from .conda.conda_build_bridge import load_first_metadata
 from .conda.repodata import PackageQuery, RepoData
-from .support.caching import memoize
+from .support.caching import get_cache_root, memoize
 
 logger = logging.getLogger(__name__)
 
@@ -495,6 +494,7 @@ class BioCProjectPage:
         self.package_lower = package.lower()
         self._cached_tarball = None
         self._dependencies = None
+        self._meta_yaml_tempdir: tempfile.TemporaryDirectory[str] | None = None
         self.build_number = 0
         self.bioc_version = bioc_version or ""
         self._pkg_version = pkg_version
@@ -657,23 +657,27 @@ class BioCProjectPage:
         """
         if self._cached_tarball:
             return self._cached_tarball
-        cache_dir = Path(tempfile.gettempdir()) / "cached_bioconductor_tarballs"
+        cache_dir = get_cache_root() / "bioconductor-tarballs"
         cache_dir.mkdir(parents=True, exist_ok=True)
         fn = cache_dir / self.tarball_basename
         if fn.exists():
             self._cached_tarball = fn
             return fn
-        with tempfile.NamedTemporaryFile(delete=False) as fout:
-            tmp = fout.name
-            logger.info(f"Downloading {self.tarball_url} to {fn}")
-            response = requests.get(self.tarball_url, timeout=30)
-            if response.status_code == 200:
-                fout.write(response.content)
-            else:
-                raise PageNotFoundError(
-                    f"Unexpected error {response.status_code} ({response.reason})"
-                )
-        shutil.move(tmp, fn)
+        with tempfile.NamedTemporaryFile(dir=cache_dir, delete=False) as fout:
+            tmp = Path(fout.name)
+            try:
+                logger.info(f"Downloading {self.tarball_url} to {fn}")
+                response = requests.get(self.tarball_url, timeout=30)
+                if response.status_code == 200:
+                    fout.write(response.content)
+                else:
+                    raise PageNotFoundError(
+                        f"Unexpected error {response.status_code} ({response.reason})"
+                    )
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        tmp.replace(fn)
         self._cached_tarball = fn
         return fn
 
@@ -1211,8 +1215,11 @@ class BioCProjectPage:
         for k, v in self._cb3_build_reqs.items():
             rendered = rendered.replace(k + "_" + "PLACEHOLDER", v)
 
-        tmpdir = Path(tempfile.mkdtemp())
-        meta_yaml_path: Path = tmpdir / "meta.yaml"
+        if self._meta_yaml_tempdir is None:
+            self._meta_yaml_tempdir = tempfile.TemporaryDirectory(
+                prefix="bioconductor-meta-"
+            )
+        meta_yaml_path = Path(self._meta_yaml_tempdir.name) / "meta.yaml"
         meta_yaml_path.write_text(rendered)
         return meta_yaml_path
 
