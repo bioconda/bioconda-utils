@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
 from collections import OrderedDict
 from contextlib import closing, contextmanager
 from copy import deepcopy
@@ -120,6 +121,67 @@ def mock_repodata(case, monkeypatch):
     )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolated_host_environment():
+    """Keep conda, conda-build, caches and HOME inside a disposable directory.
+
+    Tests must never build into the development environment's conda-bld, touch
+    the user's conda package cache, or read/write configuration under the
+    real HOME.
+    """
+    from bioconda_utils.support import subproc
+
+    monkeypatch = pytest.MonkeyPatch()
+    with tempfile.TemporaryDirectory(prefix="bioconda-utils-test-host-") as tmp:
+        root = Path(tmp)
+        for name in (
+            "home",
+            "cache",
+            "config",
+            "data",
+            "conda-bld",
+            "conda-pkgs",
+            "rattler-cache",
+        ):
+            (root / name).mkdir(parents=True, exist_ok=True)
+        condarc = root / "condarc"
+        condarc.write_text("", encoding="utf-8")
+
+        env = {
+            "HOME": str(root / "home"),
+            "XDG_CACHE_HOME": str(root / "cache"),
+            "XDG_CONFIG_HOME": str(root / "config"),
+            "XDG_DATA_HOME": str(root / "data"),
+            "CONDARC": str(condarc),
+            "CONDA_BLD_PATH": str(root / "conda-bld"),
+            "CONDA_PKGS_DIRS": str(root / "conda-pkgs"),
+            "RATTLER_CACHE_DIR": str(root / "rattler-cache"),
+        }
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        # build.build() runs conda-build/rattler-build through sandboxed_env;
+        # pass the isolated locations through that whitelist without exposing
+        # arbitrary user variables or secrets.
+        extra_whitelist = [
+            "HOME",
+            "XDG_*",
+            "CONDARC",
+            "CONDA_BLD_PATH",
+            "CONDA_PKGS_DIRS",
+            "RATTLER_CACHE_DIR",
+        ]
+        monkeypatch.setattr(
+            subproc,
+            "ENV_VAR_WHITELIST",
+            [*subproc.ENV_VAR_WHITELIST, *extra_whitelist],
+        )
+        try:
+            yield root
+        finally:
+            monkeypatch.undo()
+
+
 @pytest.fixture(autouse=True)
 def isolated_repodata_cache(monkeypatch, tmp_path):
     """Tests never read or write the user's persistent caches."""
@@ -135,6 +197,8 @@ def isolated_repodata_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(caching, "_cache_root", None)
     monkeypatch.setattr(repodata.RepoData, "cache_dir", tmp_path / "repodata")
     monkeypatch.setattr(repodata.RepoData, "refresh_after", None)
+    # Restore any config registered or mutated by a test.
+    monkeypatch.setattr(repodata.RepoData, "config", repodata.RepoData.config)
     monkeypatch.setattr(shards.ShardClient, "_shard_index_cache", {})
     monkeypatch.setattr(shards.ShardClient, "_package_shard_cache", OrderedDict())
     monkeypatch.setattr(shards.ShardClient, "_shards_unavailable", {})

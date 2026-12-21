@@ -6,6 +6,7 @@ from ruamel.yaml import YAML
 
 from bioconda_utils import lint
 from bioconda_utils._types import CONDA, Config, RecipePath, ensure_list
+from bioconda_utils.conda.repodata import RepoData
 from bioconda_utils.config import load_config
 
 yaml = YAML(typ="rt")  # pylint: disable=invalid-name
@@ -32,8 +33,12 @@ TEST_CASE_IDS = list(TEST_DATA.keys())
 @pytest.fixture
 def linter(config_file, recipes_folder):
     """Prepares a linter given config_folder and recipes_folder"""
+    previous_config = RepoData.config
     config = load_config(config_file)
-    yield lint.Linter(config, recipes_folder, nocatch=True)
+    try:
+        yield lint.Linter(config, recipes_folder, nocatch=True)
+    finally:
+        RepoData.config = previous_config
 
 
 @pytest.mark.parametrize("case", TEST_CASES, ids=TEST_CASE_IDS)

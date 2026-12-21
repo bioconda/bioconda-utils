@@ -11,7 +11,7 @@ from helpers import Recipes, ensure_missing, get_rattler_params
 from bioconda_utils import build
 from bioconda_utils._types import BuildSystem, Config
 from bioconda_utils.conda.recipes import built_package_paths
-from bioconda_utils.containers import pkg_test
+from bioconda_utils.containers import docker_utils, pkg_test
 
 # TODO:
 # need tests for channel order and extra channels (see
@@ -57,32 +57,39 @@ def build_pkg(request):
 
     def _build_pkg(recipe, container_test=False, docker_builder=None):
         r = Recipes(recipe, from_string=True)
-        r.write_recipes()
-        recipe_dir = r.recipe_dirs["one"]
-        built_packages = built_package_paths(recipe_dir)
-        registered_packages.update(built_packages)
-        for pkg in built_packages:
-            ensure_missing(pkg)
+        try:
+            r.write_recipes()
+            recipe_dir = r.recipe_dirs["one"]
+            built_packages = built_package_paths(recipe_dir)
+            registered_packages.update(built_packages)
+            for pkg in built_packages:
+                ensure_missing(pkg)
 
-        recipe_path, global_variants, tool_config, render_config, rattler_output_dir = (
-            get_rattler_params(Path(recipe_dir), CONDA, docker_builder)
-        )
+            (
+                recipe_path,
+                global_variants,
+                tool_config,
+                render_config,
+                rattler_output_dir,
+            ) = get_rattler_params(Path(recipe_dir), CONDA, docker_builder)
 
-        pkg_paths = [Path(p) for p in built_packages]
+            pkg_paths = [Path(p) for p in built_packages]
 
-        build.build(
-            channels=Config().channels,
-            recipe=recipe_path,
-            global_variants=global_variants,
-            tool_config=tool_config,
-            render_config=render_config,
-            rattler_output_dir=rattler_output_dir,
-            force=True,
-            pkg_paths=pkg_paths,
-            container_test=container_test,
-            docker_builder=docker_builder,
-        )
-        return built_packages
+            build.build(
+                channels=Config().channels,
+                recipe=recipe_path,
+                global_variants=global_variants,
+                tool_config=tool_config,
+                render_config=render_config,
+                rattler_output_dir=rattler_output_dir,
+                force=True,
+                pkg_paths=pkg_paths,
+                container_test=container_test,
+                docker_builder=docker_builder,
+            )
+            return built_packages
+        finally:
+            r.cleanup()
 
     def remove_built_packages():
         for pkg in registered_packages:
@@ -92,6 +99,13 @@ def build_pkg(request):
     return _build_pkg
 
 
+def purge_mulled_image(pkg: Path) -> None:
+    try:
+        docker_utils.purgeImage(pkg_test.get_image_name(pkg))
+    except sp.CalledProcessError:
+        pass
+
+
 @pytest.mark.skipif(SKIP_OSX, reason="skipping on osx")
 def test_pkg_test(build_pkg):
     """
@@ -99,7 +113,10 @@ def test_pkg_test(build_pkg):
     """
     built_packages = build_pkg(RECIPE_ONE)
     for pkg in built_packages:
-        pkg_test.build_and_test_mulled_image(pkg)
+        try:
+            pkg_test.build_and_test_mulled_image(pkg)
+        finally:
+            purge_mulled_image(pkg)
 
 
 @pytest.mark.skipif(SKIP_OSX, reason="skipping on osx")
@@ -110,7 +127,10 @@ def test_pkg_test_mulled_build_error(build_pkg):
     built_packages = build_pkg(RECIPE_ONE)
     with pytest.raises(sp.CalledProcessError):
         for pkg in built_packages:
-            pkg_test.build_and_test_mulled_image(pkg, mulled_args="--wrong-arg")
+            try:
+                pkg_test.build_and_test_mulled_image(pkg, mulled_args="--wrong-arg")
+            finally:
+                purge_mulled_image(pkg)
 
 
 @pytest.mark.skipif(SKIP_OSX, reason="skipping on osx")
@@ -120,7 +140,10 @@ def test_pkg_test_custom_base_image(build_pkg):
     """
     built_packages = build_pkg(RECIPE_CUSTOM_BASE)
     for pkg in built_packages:
-        pkg_test.build_and_test_mulled_image(pkg, base_image="debian:latest")
+        try:
+            pkg_test.build_and_test_mulled_image(pkg, base_image="debian:latest")
+        finally:
+            purge_mulled_image(pkg)
 
 
 @pytest.mark.skipif(SKIP_OSX, reason="skipping on osx")

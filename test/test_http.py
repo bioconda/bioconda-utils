@@ -424,13 +424,25 @@ def test_progress_track_iterates_headless():
         assert list(progress.track([1, 2], task_id=task)) == [1, 2]
 
 
-def test_logger_treats_subprocess_output_as_literal_text():
-    logger = logsetup.setup_logger("test-literal-logging", logging.INFO)
+def test_logger_treats_subprocess_output_as_literal_text(monkeypatch):
+    output_buffer = StringIO()
+    monkeypatch.setattr(logsetup, "err_console", Console(file=output_buffer, width=120))
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        logger = logsetup.setup_logger("test-literal-logging", logging.INFO)
 
-    # Rich markup would suppress the first value and raise MarkupError for the
-    # second one. Logging arbitrary command output must never interpret either.
-    logger.info("[not-a-style]")
-    logger.info("unmatched closing tag [/bold]")
+        # Rich markup would suppress the first value and raise MarkupError for
+        # the second one. Logging arbitrary command output must never interpret
+        # either.
+        logger.info("[not-a-style]")
+        logger.info("unmatched closing tag [/bold]")
+    finally:
+        for handler in root.handlers:
+            if handler not in handlers:
+                handler.close()
+        root.handlers[:] = handlers
+        root.setLevel(level)
 
 
 @pytest.mark.parametrize(
