@@ -176,6 +176,13 @@ def isolated_host_environment():
             "ENV_VAR_WHITELIST",
             [*subproc.ENV_VAR_WHITELIST, *extra_whitelist],
         )
+        # Host test paths do not exist inside build containers and would
+        # override container-specific cache settings such as RATTLER_CACHE_DIR.
+        monkeypatch.setattr(
+            subproc,
+            "ENV_VAR_DOCKER_BLACKLIST",
+            [*subproc.ENV_VAR_DOCKER_BLACKLIST, *extra_whitelist],
+        )
         try:
             yield root
         finally:

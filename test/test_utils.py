@@ -1051,6 +1051,21 @@ def test_run_does_not_spinner_when_streaming_live(monkeypatch):
     assert opened == []
 
 
+def test_test_host_env_is_kept_out_of_docker_containers():
+    for name in (
+        "HOME",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "CONDARC",
+        "CONDA_BLD_PATH",
+        "CONDA_PKGS_DIRS",
+        "RATTLER_CACHE_DIR",
+    ):
+        assert subproc.allowed_env_var(name)
+        assert not subproc.allowed_env_var(name, docker=True)
+
+
 def test_env_sandboxing():
     r = Recipes(
         r"""
