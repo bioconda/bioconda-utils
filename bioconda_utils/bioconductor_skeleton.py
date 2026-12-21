@@ -649,8 +649,9 @@ class BioCProjectPage:
     @property
     def cached_tarball(self):
         """
-        Downloads the tarball to the ``cached_bioconductor_tarballs`` dir if one
-        hasn't already been downloaded for this package.
+        Downloads the tarball to the shared cache under
+        ``bioconductor-tarballs`` if one hasn't already been downloaded for
+        this package.
 
         This is because we need the whole tarball to determine which compilers
         are needed.

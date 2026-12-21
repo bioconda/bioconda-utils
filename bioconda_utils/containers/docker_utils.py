@@ -394,6 +394,7 @@ class RecipeBuilder:
         self._pkg_dir_temp: tempfile.TemporaryDirectory[str] | None = None
         self._image_build_temp: tempfile.TemporaryDirectory[str] | None = None
         self._active_build_dir: Path | None = None
+        self._remove_image_on_cleanup = build_image and not keep_image
         if use_host_conda_bld:
             self.pkg_dir = self.host_conda_bld
         elif pkg_dir is not None:
@@ -737,7 +738,10 @@ class RecipeBuilder:
         cmd += ["/bin/bash", "/opt/build_script.bash"]
 
         logger.debug("DOCKER: cmd: %s", cmd)
-        p = run(cmd, live=live_logs)
+        try:
+            p = run(cmd, live=live_logs)
+        finally:
+            self._clear_build_dir()
         return p
 
     def _clear_build_dir(self) -> None:
@@ -756,9 +760,8 @@ class RecipeBuilder:
         if pkg_dir_temp is not None:
             pkg_dir_temp.cleanup()
             self._pkg_dir_temp = None
-        if getattr(self, "build_image", False) and not getattr(
-            self, "keep_image", False
-        ):
+        if getattr(self, "_remove_image_on_cleanup", False):
+            self._remove_image_on_cleanup = False
             cmd = ["docker", "rmi", self.docker_temp_image]
             try:
                 run(cmd)

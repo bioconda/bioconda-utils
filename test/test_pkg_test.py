@@ -102,7 +102,7 @@ def build_pkg(request):
 def purge_mulled_image(pkg: Path) -> None:
     try:
         docker_utils.purgeImage(pkg_test.get_image_name(pkg))
-    except sp.CalledProcessError:
+    except (OSError, sp.CalledProcessError):
         pass
 
 

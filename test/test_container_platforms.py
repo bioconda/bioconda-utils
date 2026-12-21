@@ -645,7 +645,9 @@ def test_rattler_variant_configs_use_container_paths(
         script_mount = next(
             mount for mount in mounts if mount.endswith(":/opt/build_script.bash")
         )
-        observed["script"] = Path(script_mount.split(":", 1)[0]).read_text()
+        script_path = Path(script_mount.split(":", 1)[0])
+        observed["script_path"] = str(script_path)
+        observed["script"] = script_path.read_text()
         variant_mount = next(
             mount
             for mount in mounts
@@ -705,6 +707,7 @@ def test_rattler_variant_configs_use_container_paths(
         assert observed["variant_0_file_mode"] == 0o644
         assert observed["variant_2_file_mode"] == 0o644
         assert f"{recipe}:/opt/recipe" in mounts
+        assert not Path(str(observed["script_path"])).exists()
     finally:
         builder.cleanup()
 
@@ -720,6 +723,27 @@ def test_container_cache_mounts_conda_and_rattler_subdirs(monkeypatch, tmp_path)
         assert cmd[cmd.index("RATTLER_CACHE_DIR=/opt/rattler/cache") - 1] == "-e"
     finally:
         builder.cleanup()
+
+
+def test_recipe_builder_cleanup_only_removes_temporary_pkg_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        docker_utils,
+        "load_conda_build_config",
+        lambda: Mock(croot=str(tmp_path / "conda-bld"), conda_pkg_format="2"),
+    )
+    monkeypatch.setattr(docker_utils, "get_conda_build_config_files", list)
+
+    builder = docker_utils.RecipeBuilder()
+    temporary_pkg_dir = builder.pkg_dir
+    assert temporary_pkg_dir.is_dir()
+    builder.cleanup()
+    assert not temporary_pkg_dir.exists()
+
+    explicit_pkg_dir = tmp_path / "output"
+    builder = docker_utils.RecipeBuilder(pkg_dir=explicit_pkg_dir)
+    assert explicit_pkg_dir.is_dir()
+    builder.cleanup()
+    assert explicit_pkg_dir.is_dir()
 
 
 @pytest.mark.parametrize("explicit_cache", [False, True])
